@@ -11,7 +11,12 @@ import pytest
 
 from agent_platform.core.agent import AgentLoop
 from agent_platform.interface.routes.admin_models import ProviderCreate, ProviderUpdate
-from agent_platform.llm import LLMMessage, LLMStreamError, create_provider
+from agent_platform.llm import (
+    LLMIncompleteResponseError,
+    LLMMessage,
+    LLMStreamError,
+    create_provider,
+)
 from agent_platform.llm.responses import OpenAIResponsesProvider
 from agent_platform.tools.executor import ToolResult
 
@@ -53,9 +58,9 @@ def _sse(data: str) -> httpx.Response:
 
 
 @asynccontextmanager
-async def _provider(handler, **options):
+async def _provider(handler, *, model="gpt-6.2-sol", **options):
     provider = create_provider(
-        provider="openai_responses", model="gpt-6.2-sol", base_url="https://example.test/v1",
+        provider="openai_responses", model=model, base_url="https://example.test/v1",
         api_key="test", enable_retry=False, **options,
     )
     assert isinstance(provider, OpenAIResponsesProvider)
@@ -188,3 +193,45 @@ async def test_unterminated_stream_fails():
     async with _provider(lambda _: _sse("")) as provider:
         with pytest.raises(LLMStreamError, match="未收到结束事件"):
             _ = [chunk async for chunk in provider.stream([LLMMessage(role="user", content="test")])]
+
+
+@pytest.mark.parametrize(("model", "supports_temperature"), [
+    ("gpt-5-mini", False), ("gpt-5.4-pro", False), ("o4-mini", False),
+    ("gpt-4.1", True), ("gpt-5.2", True), ("gpt-5.4-mini-2026-03-17", True),
+])
+async def test_responses_temperature_matches_model_capability(model, supports_temperature):
+    def handler(request):
+        body = json.loads(request.content)
+        assert ("temperature" in body) is supports_temperature
+        if supports_temperature:
+            assert body["temperature"] == 0.7
+        response = _response(_text("ok"))
+        if body["stream"]:
+            return _sse(_event("response.completed", response=response))
+        return httpx.Response(200, json=response)
+
+    async with _provider(handler, model=model, temperature=0.7) as provider:
+        messages = [LLMMessage(role="user", content="test")]
+        assert (await provider.complete(messages)).content == "ok"
+        assert [chunk.type async for chunk in provider.stream(messages)] == ["text_delta", "done"]
+
+
+@pytest.mark.parametrize(("detail", "stop_reason"), [
+    ("max_output_tokens", "length"), ("content_filter", "content_filter"), (None, "incomplete"),
+])
+async def test_agent_preserves_partial_text_and_reports_incomplete_tool_turn(detail, stop_reason):
+    response = _response(_text("partial"), _call("first", 12), status="incomplete")
+    if detail:
+        response["incomplete_details"] = {"reason": detail}
+    async with _provider(lambda _: _sse(_event("response.incomplete", response=response))) as provider:
+        loop = AgentLoop(provider=provider, tool_executor=Mock(), execution_tenant_id=uuid4(), trust_level="auto_all")
+        loop.execution_agent_id = uuid4()
+        loop._execute_tool_traced = AsyncMock()
+
+        async with aclosing(loop.run("test", uuid4(), uuid4(), [], [_function("first")])) as stream:
+            assert await anext(stream) == "text_delta:partial"
+            with pytest.raises(LLMIncompleteResponseError) as error:
+                await anext(stream)
+
+    assert error.value.reason == loop.stop_reason == stop_reason
+    loop._execute_tool_traced.assert_not_awaited()

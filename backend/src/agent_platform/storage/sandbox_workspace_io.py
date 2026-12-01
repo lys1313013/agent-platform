@@ -36,6 +36,7 @@ def workspace_parent(root, path, *, create=False):
 
 def scan(root):
     files = {}
+    directories = []
 
     def fail(error):
         raise error
@@ -45,6 +46,8 @@ def scan(root):
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         for directory, _, names, dir_fd in os.fwalk(".", dir_fd=root_fd, onerror=fail, follow_symlinks=False):
+            if directory != ".":
+                directories.append(os.path.normpath(directory))
             for name in names:
                 if not stat.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
                     continue
@@ -63,7 +66,7 @@ def scan(root):
             raise OSError("workspace directory changed during scan")
     finally:
         os.close(root_fd)
-    print(json.dumps(files, separators=(",", ":")))
+    print(json.dumps({"files": files, "directories": directories}, separators=(",", ":")))
 
 
 def run():
@@ -92,6 +95,20 @@ def run():
             print("removed")
         elif action == "remove":
             os.unlink(name, dir_fd=parent)
+        elif action == "relocate":
+            sibling = options[0]
+            if "/" in sibling or sibling in {"", ".", ".."}:
+                raise ValueError("invalid conflict directory")
+            os.mkdir(sibling, dir_fd=parent)
+            try:
+                destination = os.open(sibling, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                try:
+                    os.rename(name, name, src_dir_fd=parent, dst_dir_fd=destination)
+                finally:
+                    os.close(destination)
+            except Exception:
+                os.rmdir(sibling, dir_fd=parent)
+                raise
         elif action == "replace":
             # Stage on the target filesystem so rename is atomic.
             temporary = ".aio-stage-" + uuid4().hex

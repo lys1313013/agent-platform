@@ -113,6 +113,18 @@ class LLMStreamError(Exception):
     pass
 
 
+class LLMIncompleteResponseError(RuntimeError):
+    """The provider ended the response before it was complete."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        message = {
+            "length": "模型达到输出长度限制，任务未完成。",
+            "content_filter": "模型响应因内容过滤而结束，任务未完成。",
+        }.get(reason, "模型提前结束响应，任务未完成。")
+        super().__init__(message)
+
+
 # ---- Data Types ----
 
 

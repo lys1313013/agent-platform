@@ -46,6 +46,7 @@ from agent_platform.db.connection import get_session_factory
 from agent_platform.db.models import Session as ChatSession
 from agent_platform.hooks import get_hook_manager
 from agent_platform.llm import (
+    LLMIncompleteResponseError,
     LLMMessage,
     LLMProvider,
     LLMStreamError,
@@ -394,6 +395,7 @@ class AgentLoop:
             AgentEvent: Typed text, reasoning, tool and interaction events.
             AgentStep: Final step when done=True
         """
+        self.stop_reason = None
         ctx = ToolContext(
             user_id=user_id,
             session_id=session_id,
@@ -726,6 +728,7 @@ class AgentLoop:
 
         # Usage reported by the provider's final stream event
         step_usage: dict | None = None
+        stop_reason: str | None = None
 
         # Call LLM (streaming), with mid-stream disconnect retry.
         # Retry only when this iteration produced nothing yet — replaying
@@ -789,6 +792,7 @@ class AgentLoop:
                             pending_tool_calls[idx]["args_str"] += chunk.argument_delta
 
                         elif chunk.type == "done":
+                            stop_reason = chunk.stop_reason
                             if chunk.usage:
                                 step_usage = chunk.usage
                             if chunk.response_items:
@@ -819,10 +823,18 @@ class AgentLoop:
                 provider_reasoning_emitted = False
                 pending_tool_calls = {}
                 step_usage = None
+                stop_reason = None
 
         if step_usage:
             record_llm_usage(user_id, self.provider.model, step_usage)
             usage.update(step_usage)
+
+        if (
+            stop_reason in {"length", "content_filter", "incomplete"}
+            and getattr(self.provider, "provider_type", None) == "openai_responses"
+        ):
+            self.stop_reason = stop_reason
+            raise LLMIncompleteResponseError(stop_reason)
 
         # Finalize tool calls from accumulated deltas
         for _idx, tc_data in pending_tool_calls.items():

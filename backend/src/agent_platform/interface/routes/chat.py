@@ -69,6 +69,7 @@ from agent_platform.db.connection import (
 from agent_platform.db.models import User
 from agent_platform.interface.contracts import EventStreamResponse, sse_contract
 from agent_platform.llm import (
+    LLMIncompleteResponseError,
     build_image_url_refs,
     build_user_content,
 )
@@ -653,33 +654,39 @@ async def chat(
     file_changes_list = turn.file_changes
     reasoning_chunks = turn.reasoning
 
-    await turn.consume(agent_loop.run(
-        user_input=user_content,
-        user_id=user.id,
-        session_id=session.id,
-        conversation_history=processed_history,
-        tools=tools_schema,
-    ), db)
+    complete = True
+    try:
+        await turn.consume(agent_loop.run(
+            user_input=user_content,
+            user_id=user.id,
+            session_id=session.id,
+            conversation_history=processed_history,
+            tools=tools_schema,
+        ), db)
+    except LLMIncompleteResponseError as error:
+        complete = False
+        turn.content = "\n\n".join(filter(None, (turn.content, str(error))))
 
     final_output = turn.content
     msg_id = await turn.save(db, commit=False, force=True)
 
-    # Fire-and-forget memory extraction
-    _fire_memory_extraction(
-        user.id, session.id, history, req.message, final_output,
-        enable=agent.enable_memory_extraction if agent else True, tenant_id=execution_tenant,
-        agent_id=agent.id if agent else None,
-    )
-
-    # Fire-and-forget context summary update
-    summary_task = asyncio.create_task(
-        _update_context_summary(
-            session.id, history, req.message, final_output, agent_loop.provider,
-            user_id=user.id, tenant_id=execution_tenant,
+    if complete:
+        # Fire-and-forget memory extraction
+        _fire_memory_extraction(
+            user.id, session.id, history, req.message, final_output,
+            enable=agent.enable_memory_extraction if agent else True, tenant_id=execution_tenant,
+            agent_id=agent.id if agent else None,
         )
-    )
-    _background_tasks.add(summary_task)
-    summary_task.add_done_callback(_background_tasks.discard)
+
+        # Fire-and-forget context summary update
+        summary_task = asyncio.create_task(
+            _update_context_summary(
+                session.id, history, req.message, final_output, agent_loop.provider,
+                user_id=user.id, tenant_id=execution_tenant,
+            )
+        )
+        _background_tasks.add(summary_task)
+        summary_task.add_done_callback(_background_tasks.discard)
 
     # Apply the auto-generated title (task started alongside the agent loop)
     session_title: str | None = None
@@ -693,6 +700,7 @@ async def chat(
         session_id=session.id,
         message_id=msg_id,
         content=final_output,
+        done=complete,
         tool_calls_count=len(tool_calls_list),
         session_title=session_title,
         file_changes=file_changes_list,

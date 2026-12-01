@@ -29,7 +29,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from agent_platform.channels.adapter import ChannelAdapter, InboundEvent
+from agent_platform.channels.adapter import ChannelAdapter, ChannelDeliveryError, InboundEvent
 from agent_platform.channels.binding import (
     BindCodeError,
     BindCodeRateLimited,
@@ -72,6 +72,7 @@ from agent_platform.db.models import (
     LLMModel,
 )
 from agent_platform.interface.routes.chat import _compress_image
+from agent_platform.llm import LLMIncompleteResponseError
 from agent_platform.llm.client import build_user_content
 from agent_platform.storage.client import ObjectStorage
 from agent_platform.storage.workspace import WorkspaceStorage
@@ -208,6 +209,8 @@ class _StreamingReply:
             closed = await self.adapter.finish_stream(
                 self.stream_id, final_text, self._next_sequence()
             )
+        except ChannelDeliveryError:
+            raise
         except Exception:
             logger.warning("channel_stream_close_failed", exc_info=True)
             closed = False
@@ -394,6 +397,8 @@ class ChannelInboundPipeline:
             if dropped:
                 reply += f"（同时丢弃 {dropped} 条排队消息）"
             await self.adapter.send(event, reply)
+        except ChannelDeliveryError:
+            raise
         except Exception:
             logger.exception(
                 "pipeline_stop_failed",
@@ -443,6 +448,10 @@ class ChannelInboundPipeline:
         try:
             await self._handle(event)
             return True
+        except ChannelDeliveryError:
+            raise
+        except LLMIncompleteResponseError:
+            return False
         except Exception:
             logger.exception(
                 "pipeline_handle_failed",
@@ -451,6 +460,8 @@ class ChannelInboundPipeline:
             )
             try:
                 await self.adapter.send(event, "处理消息时发生错误，请稍后重试。")
+            except ChannelDeliveryError:
+                raise
             except Exception:
                 pass
             return False
@@ -1060,12 +1071,22 @@ class ChannelInboundPipeline:
                 await turn.rescue()
             except Exception:
                 logger.exception("agent_loop_failed_persist_failed", session_id=str(ctx.session_id))
-            try:
-                await stream_reply.finish(f"❌ 执行出错：{e}")
-            except Exception:
-                pass
             event_logger.submit({"type": "error", "message": str(e)})
             await event_logger.drain()
+            if isinstance(e, ChannelDeliveryError):
+                raise
+            failure = f"❌ 执行出错：{e}"
+            # Preserve partial model output in the channel as well as in history.
+            if isinstance(e, LLMIncompleteResponseError) and turn.content:
+                failure = f"{turn.content}\n\n{failure}"
+            try:
+                await stream_reply.finish(failure)
+            except ChannelDeliveryError:
+                raise
+            except Exception:
+                pass
+            if isinstance(e, LLMIncompleteResponseError):
+                raise
             return
         finally:
             current_channel_send_ctx.reset(channel_ctx_token)

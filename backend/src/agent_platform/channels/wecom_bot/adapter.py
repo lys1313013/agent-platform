@@ -18,7 +18,12 @@ from uuid import UUID
 import httpx
 import structlog
 
-from agent_platform.channels.adapter import ChannelAdapter, InboundEvent, Transport
+from agent_platform.channels.adapter import (
+    ChannelAdapter,
+    ChannelDeliveryError,
+    InboundEvent,
+    Transport,
+)
 from agent_platform.channels.pipeline import ChannelInboundPipeline
 from agent_platform.channels.wecom_bot.ws_transport import (
     StreamExpiredError,
@@ -54,6 +59,7 @@ class WeComBotAdapter(ChannelAdapter):
     ):
         self.channel_id = channel_id
         self.pipeline = pipeline
+        pipeline.inbox.proactive_sender = self._send_to_user
         self._stream_recipients: dict[str, tuple[str, str]] = {}
 
     @property
@@ -76,7 +82,7 @@ class WeComBotAdapter(ChannelAdapter):
         """Send a ``aibot_respond_msg`` streaming frame (plain text or markdown)."""
         ws = self.ws
         if ws is None:
-            return
+            raise ChannelDeliveryError("企业微信回复连接不可用")
         await ws.reply(req_id, {
             "msgtype": "stream",
             "stream": {"id": stream_id, "finish": finish, "content": text},
@@ -86,14 +92,14 @@ class WeComBotAdapter(ChannelAdapter):
         """Stream expired → proactively send the full text as markdown."""
         ws = self.ws
         if ws is None:
-            return
+            raise ChannelDeliveryError("企业微信回复连接不可用")
         try:
             await ws.send_message(chatid, {
                 "msgtype": "markdown",
                 "markdown": {"content": text},
             })
-        except Exception:
-            logger.warning("wecom_bot_fallback_send_failed", exc_info=True)
+        except Exception as error:
+            raise ChannelDeliveryError("企业微信补发回复失败") from error
 
     # ---- send ----
 
@@ -101,17 +107,15 @@ class WeComBotAdapter(ChannelAdapter):
         """One-shot reply to the originating chat (streaming frame, finish=true)."""
         req_id = self._req_id(event)
         if not req_id:
-            return None
+            raise ChannelDeliveryError("企业微信回调缺少回复标识")
         stream_id = _new_stream_id()
         try:
             await self._stream_reply(req_id, stream_id, text, finish=True)
-            return stream_id
         except StreamExpiredError:
             await self._fallback_proactive(self._chatid(event), text)
-            return stream_id
-        except Exception:
-            logger.warning("wecom_bot_send_failed", exc_info=True)
-            return None
+        except Exception as error:
+            raise ChannelDeliveryError("企业微信发送回复失败") from error
+        return stream_id
 
     async def send_markdown(self, event: InboundEvent, text: str) -> str | None:
         # 流式内容天然支持 markdown，与普通发送走同一通道。
@@ -161,25 +165,32 @@ class WeComBotAdapter(ChannelAdapter):
         except StreamExpiredError:
             await self._fallback_proactive(chat_id, content)
             return True
-        except Exception:
-            logger.warning("wecom_bot_stream_finish_failed", exc_info=True)
-            return False
+        except Exception as error:
+            raise ChannelDeliveryError("企业微信发送最终回复失败") from error
 
     # ---- proactive push (cron etc.) ----
 
     async def send_to_user(self, external_id: str, text: str) -> str | None:
+        try:
+            if self.pipeline.inbox.connection_id is None:
+                return await self.pipeline.inbox.queue_proactive(external_id, text)
+            return await self._send_to_user(external_id, text)
+        except Exception:
+            logger.warning("wecom_bot_send_to_user_failed", exc_info=True)
+            return None
+
+    async def _send_to_user(self, external_id: str, text: str) -> str | None:
         ws = self.ws
         if ws is None:
-            return None
+            raise ChannelDeliveryError("企业微信主动通知连接不可用")
         try:
             ack = await ws.send_message(external_id, {
                 "msgtype": "markdown",
                 "markdown": {"content": text},
             })
-            return (ack.get("body") or {}).get("msgid") or None
-        except Exception:
-            logger.warning("wecom_bot_send_to_user_failed", exc_info=True)
-            return None
+        except Exception as error:
+            raise ChannelDeliveryError("企业微信主动通知发送失败") from error
+        return (ack.get("body") or {}).get("msgid") or None
 
     # ---- media ----
 

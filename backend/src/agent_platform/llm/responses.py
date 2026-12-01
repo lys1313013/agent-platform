@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from openai.types.responses import Response, ResponseFunctionToolCall
 from agent_platform.browser.context import is_private_browser_run
 from agent_platform.llm.client import (
     LLMChunk,
+    LLMIncompleteResponseError,
     LLMMessage,
     LLMResponse,
     LLMStreamError,
@@ -58,6 +60,8 @@ class OpenAIResponsesProvider(OpenAIProvider):
             metrics.response = response
             content, calls, metrics.stop_reason = _read_response(response)
             metrics.output = content
+            if response.status == "incomplete" and not content:
+                raise LLMIncompleteResponseError(metrics.stop_reason)
             tool_calls = []
             for call in calls:
                 arguments = json.loads(call.arguments)
@@ -141,8 +145,11 @@ class OpenAIResponsesProvider(OpenAIProvider):
         if limit is not None:
             params["max_output_tokens"] = limit
         temp = temperature if temperature is not None else self.default_temperature
-        # GPT-6 reasoning requests reject sampling parameters.
-        if temp is not None and not self.model.startswith("gpt-6"):
+        # Keep sampling for models whose default reasoning effort is "none".
+        model = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", self.model.lower())
+        default_no_reasoning = {"gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano"}
+        reasoning_model = re.match(r"^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))", model)
+        if temp is not None and (not reasoning_model or model in default_no_reasoning):
             params["temperature"] = temp
         return params
 
@@ -189,6 +196,8 @@ class OpenAIResponsesProvider(OpenAIProvider):
             error_type = _classify_llm_error(error.__cause__ or error)
             raise
         finally:
+            if error_type is None and metrics.response and metrics.response.status == "incomplete":
+                error_type = "incomplete_response"
             usage = _usage(metrics.response) if metrics.response else None
             if observation:
                 observation.update(
@@ -270,10 +279,9 @@ def _read_response(response: Response) -> tuple[str, list[ResponseFunctionToolCa
         for part in item.content if part.type in ("output_text", "refusal")
     )
     if response.status == "incomplete":
-        reason = response.incomplete_details.reason if response.incomplete_details else "unknown"
-        if not content:
-            raise RuntimeError(f"Responses API 返回不完整的响应: {reason}")
-        return content, [], "length" if reason == "max_output_tokens" else "content_filter"
+        reason = response.incomplete_details.reason if response.incomplete_details else None
+        stop_reason = {"max_output_tokens": "length", "content_filter": "content_filter"}.get(reason or "", "incomplete")
+        return content, [], stop_reason
     if response.status not in (None, "completed"):
         raise RuntimeError(f"Responses API 返回异常状态: {response.status}")
     calls = [item for item in response.output if item.type == "function_call"]

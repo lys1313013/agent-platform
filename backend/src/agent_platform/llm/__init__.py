@@ -3,6 +3,7 @@
 from agent_platform.llm.client import (
     AnthropicProvider,
     LLMChunk,
+    LLMIncompleteResponseError,
     LLMMessage,
     LLMProvider,
     LLMResponse,
@@ -19,6 +20,7 @@ from agent_platform.llm.client import (
 __all__ = [
     "AnthropicProvider",
     "LLMChunk",
+    "LLMIncompleteResponseError",
     "LLMMessage",
     "LLMProvider",
     "LLMResponse",

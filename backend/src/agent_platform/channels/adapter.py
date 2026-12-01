@@ -20,6 +20,10 @@ from typing import Any
 from uuid import UUID
 
 
+class ChannelDeliveryError(RuntimeError):
+    """The transport could not deliver the channel reply."""
+
+
 class ChatKind(enum.StrEnum):
     """Conversation topology."""
 

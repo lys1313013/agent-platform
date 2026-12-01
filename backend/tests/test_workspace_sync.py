@@ -318,3 +318,47 @@ async def test_large_binary_transfers_use_separate_read_and_write_budgets(tmp_pa
     manager.execute.reset_mock()
     assert await work.store.read_file_live(manager, work.box, "binary", "project") == data
     assert manager.execute.await_count == 2
+
+
+async def test_remote_file_preserves_conflicting_sandbox_directory_and_other_edits(tmp_path):
+    work = Workspace(tmp_path)
+    work.upload("reports", b"original")
+    await work.mount()
+    reports = tmp_path / "reports"
+    reports.unlink()
+    reports.mkdir()
+    (reports / "draft").write_bytes(b"local draft")
+    (tmp_path / "unrelated.txt").write_bytes(b"local edit")
+    work.upload("reports", b"cloud revision")
+
+    assert not (await work.sync()).errors
+    assert reports.read_bytes() == work.content("reports") == b"cloud revision"
+    draft, = tmp_path.glob(".sandbox-conflict-*/reports/draft")
+    assert draft.read_bytes() == work.content(str(draft.relative_to(tmp_path))) == b"local draft"
+    assert work.content("unrelated.txt") == b"local edit"
+    assert not (await work.sync()).errors
+
+
+async def test_remote_directory_preserves_conflicting_sandbox_file(tmp_path):
+    work = Workspace(tmp_path)
+    await work.mount()
+    (tmp_path / "reports").write_bytes(b"local report")
+    work.upload("reports/cloud.txt", b"cloud report")
+
+    assert not (await work.sync()).errors
+    assert (tmp_path / "reports/cloud.txt").read_bytes() == b"cloud report"
+    report, = tmp_path.glob(".sandbox-conflict-*/reports")
+    assert report.read_bytes() == work.content(str(report.relative_to(tmp_path))) == b"local report"
+    assert not (await work.sync()).errors
+
+
+async def test_malformed_remote_paths_do_not_block_other_uploads(tmp_path):
+    work = Workspace(tmp_path)
+    work.upload("reports", b"object")
+    work.upload("reports/draft", b"child object")
+    (tmp_path / "unrelated.txt").write_bytes(b"local edit")
+
+    assert (await work.sync()).errors
+    assert work.content("reports") == b"object"
+    assert work.content("reports/draft") == b"child object"
+    assert work.content("unrelated.txt") == b"local edit"

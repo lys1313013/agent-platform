@@ -216,12 +216,55 @@ class WorkspaceStorage:
     async def _marker(self, obj: ObjectInfo | None) -> bool:
         return bool(obj and obj.size == len(_DELETED) and await _io(self._is_marker, obj))
 
-    async def _scan_live(self, manager, sandbox, root: str) -> dict:
+    async def _scan_live(self, manager, sandbox, root: str) -> tuple[dict, set[str]]:
         result = await manager.execute(sandbox, _command("scan", root))
-        if result.exit_code:
+        if result.exit_code or getattr(result, "output_truncated", False):
             raise OSError(f"Could not scan workspace: {result.stderr}")
         rows = json.loads(result.stdout)
-        return {self._valid_file(path): (digest, size) for path, (digest, size) in rows.items()}
+        files = {self._valid_file(path): (digest, size) for path, (digest, size) in rows["files"].items()}
+        directories = {self._valid_file(path) for path in rows["directories"]}
+        return files, directories
+
+    @staticmethod
+    def _parents(path: str):
+        parent = posixpath.dirname(path)
+        while parent:
+            yield parent
+            parent = posixpath.dirname(parent)
+
+    async def _resolve_path_collisions(self, manager, sandbox, root, local, directories, base, objects, stats):
+        # An unchanged remote path still follows the normal local edit/delete
+        # rules. Only a new or changed cloud file needs its path made available.
+        remote = {path for path, obj in objects.items() if not await self._marker(obj)}
+        blocked = {parent for path in remote for parent in self._parents(path) if parent in remote}
+        for path in sorted(blocked):
+            stats.errors.append(f"Workspace storage contains a file and a directory at {path!r}")
+
+        conflicts = set()
+        for path in remote:
+            if path in blocked or blocked.intersection(self._parents(path)):
+                continue
+            baseline = base.get(path)
+            if baseline and baseline["sha256"] is not None and baseline["etag"] == objects[path].etag:
+                continue
+            if path in directories:
+                conflicts.add(path)
+            conflicts.update(parent for parent in self._parents(path) if parent in local)
+
+        for path in sorted(conflicts):
+            if conflicts.intersection(self._parents(path)):
+                continue
+            prefix = posixpath.basename(path).encode()[:112].decode(errors="ignore")
+            sibling = f".sandbox-conflict-{prefix}-{uuid4().hex}"
+            result = await manager.execute(sandbox, _command("relocate", root, path, sibling))
+            if result.exit_code:
+                blocked.add(path)
+                stats.errors.append(f"Could not preserve conflicting workspace path {path!r}: {result.stderr}")
+            else:
+                logger.warning("workspace_type_conflict_saved", path=path, conflict=sibling)
+        if conflicts:
+            local, _ = await self._scan_live(manager, sandbox, root)
+        return local, blocked
 
     async def extract_and_sync(self, sandbox_mgr, sandbox, workspace_id: str, workspace_slug: str | None = None) -> SyncStats:
         """Merge the mounted baseline, live file hashes and current object versions.
@@ -235,16 +278,28 @@ class WorkspaceStorage:
         try:
             base = await _io(self._read_baseline, workspace_id, sandbox.container_id)
             root = f"/workspace/{workspace_slug}" if workspace_slug else "/workspace"
-            local = await self._scan_live(sandbox_mgr, sandbox, root)
+            local, directories = await self._scan_live(sandbox_mgr, sandbox, root)
             objects = await _io(self._inventory, workspace_id)
-            merged = {}
+            local, blocked = await self._resolve_path_collisions(
+                sandbox_mgr, sandbox, root, local, directories, base, objects, stats,
+            )
+            merged = dict(base)
             for path in sorted(set(local) | set(objects) | set(base)):
-                entry = await self._merge_file(
-                    sandbox_mgr, sandbox, workspace_id, workspace_slug, path,
-                    base.get(path), local.get(path), objects.get(path), stats,
-                )
+                if path in blocked or blocked.intersection(self._parents(path)):
+                    continue
+                try:
+                    entry = await self._merge_file(
+                        sandbox_mgr, sandbox, workspace_id, workspace_slug, path,
+                        base.get(path), local.get(path), objects.get(path), stats,
+                    )
+                except Exception as error:
+                    stats.errors.append(f"{path}: {error}")
+                    logger.warning("workspace_file_sync_failed", path=path, error=str(error))
+                    continue
                 if entry:
                     merged[path] = entry
+                else:
+                    merged.pop(path, None)
             if merged != base:
                 await _io(self._write_baseline, workspace_id, sandbox.container_id, merged)
         except WorkspaceDeleted:

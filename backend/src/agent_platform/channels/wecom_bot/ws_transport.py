@@ -126,34 +126,11 @@ class WeComBotTransport(Transport):
             # 就误判「心跳丢失」→ 秒断 → 无限抖动。
             self._reset_ping_state()
             try:
-                self.state = TransportState.CONNECTING
-                # proxy=None: websockets discovers macOS system proxies by
-                # default and hard-fails on SOCKS without python-socks.
-                # ping_interval=None: 关掉 websockets 协议层 keepalive（默认 20s）。
-                # 企微服务器不按 RFC 回 pong（发回带 MASK 的非法帧），协议 ping 会把
-                # 连接判定为 protocol error 每 ~40s 杀掉；keepalive 由下面的 JSON 心跳负责。
-                async with websockets.connect(
-                    self.ws_url,
-                    open_timeout=_OPEN_TIMEOUT,
-                    proxy=None,
-                    ping_interval=None,
-                ) as ws:
-                    self._ws = ws
-                    self.state = TransportState.CONNECTED
-                    await self._subscribe(ws)
-                    delay = _WS_RECONNECT_BASE_DELAY  # connected — reset backoff
-                    logger.info("wecom_bot_ws_connected", bot_id=self.bot_id)
-                    ping_task = asyncio.create_task(self._ping_loop(ws))
-                    try:
-                        async for raw in ws:
-                            if self._stop_event.is_set():
-                                break
-                            await self._handle_frame(raw)
-                    finally:
-                        self._ws = None
-                        ping_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await ping_task
+                if not await self.pipeline.inbox.reserve_connection():
+                    await asyncio.sleep(delay)
+                    continue
+                await self._serve_connection()
+                delay = _WS_RECONNECT_BASE_DELAY
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -164,7 +141,6 @@ class WeComBotTransport(Transport):
                     error=str(e),
                     reconnect_delay=delay,
                 )
-            self._reject_all_pending()
             if self._stop_event.is_set():
                 break
             try:
@@ -172,8 +148,38 @@ class WeComBotTransport(Transport):
                 break
             except TimeoutError:
                 delay = min(delay * 2, _WS_RECONNECT_MAX_DELAY)
-        self._ws = None
         self.state = TransportState.DISCONNECTED
+
+    async def _serve_connection(self) -> None:
+        self.state = TransportState.CONNECTING
+        try:
+            # Disable system proxy discovery and protocol pings. WeCom uses JSON heartbeats.
+            async with websockets.connect(
+                self.ws_url, open_timeout=_OPEN_TIMEOUT, proxy=None, ping_interval=None, close_timeout=5,
+            ) as ws:
+                await self._subscribe(ws)
+                if not await self.pipeline.inbox.reserve_connection(renew_only=True):
+                    return
+                self._ws = ws
+                self.state = TransportState.CONNECTED
+                self.pipeline.inbox.open_connection(ws.transport.abort)
+                logger.info("wecom_bot_ws_connected", bot_id=self.bot_id)
+                ping_task = asyncio.create_task(self._ping_loop(ws))
+                try:
+                    async for raw in ws:
+                        await self._handle_frame(raw)
+                        if self._stop_event.is_set():
+                            break
+                finally:
+                    self._ws = None
+                    self.pipeline.inbox.close_connection()
+                    self.state = TransportState.DISCONNECTED
+                    self._reject_all_pending()
+                    ping_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await ping_task
+        finally:
+            await self.pipeline.inbox.release_connection()
 
     def _reset_ping_state(self) -> None:
         self._ping_req_ids.clear()
@@ -265,7 +271,9 @@ class WeComBotTransport(Transport):
         elif cmd == "aibot_event_callback":
             event = (frame.get("body") or {}).get("event") or {}
             if event.get("eventtype") == "disconnected_event":
-                # 被新连接踢下线：SDK 语义是主动停止重连避免双实例互踢。
+                # 先断开并交还租约。下一次连接仍需选主，且能从一次性凭据验证的顶号恢复。
+                if self._ws is not None:
+                    self._ws.transport.abort()
                 logger.warning(
                     "wecom_bot_kicked_by_server",
                     bot_id=self.bot_id,

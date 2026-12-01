@@ -2,7 +2,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -195,3 +195,81 @@ async def test_enable_after_rotation_replaces_registered_transport(db_session, m
         assert new.channel._verification_token == "new"
     finally:
         await manager.stop_all()
+
+
+async def test_exclusive_wecom_connection_fences_callbacks_and_reports_delivery_failure(db_session, engine, monkeypatch):
+    from agent_platform.channels.wecom_bot.adapter import WeComBotAdapter
+    from agent_platform.channels.wecom_bot.ws_transport import WeComBotTransport
+
+    channel = config()
+    channel.channel_type, channel.mode = "wecom_bot", "websocket"
+    db_session.add(channel)
+    await db_session.commit()
+    owner = setup_worker(channel, engine, monkeypatch)
+    other = setup_worker(channel, engine, monkeypatch)
+    owner.adapter = WeComBotAdapter(channel.id, owner)
+    socket = AsyncMock(spec=WeComBotTransport)
+    owner.adapter.set_transport(socket)
+    async def reply(event):
+        await owner.adapter.send(event, "reply")
+
+    owner._handle = reply
+    assert await owner.inbox.reserve_connection()
+    owner.inbox.open_connection(Mock())
+    assert not await other.inbox.reserve_connection()
+    with pytest.raises(ChannelUnavailable):
+        await other.receive(message(channel, "wrong-socket"))
+
+    event = message(channel, "send-fails")
+    event.raw = {"req_id": "current"}
+    await owner.receive(event)
+    await other.inbox._poll()
+    assert not other.inbox.tasks
+    socket.reply.side_effect = RuntimeError("connection lost")
+    await owner.inbox._poll()
+    await asyncio.gather(*owner.inbox.tasks)
+
+    event = message(channel, "queued-before-disconnect")
+    event.raw = {"req_id": "stale"}
+    await owner.receive(event)
+    await owner.inbox.release_connection()
+    assert await other.inbox.reserve_connection()
+    other.inbox.open_connection(Mock())
+    other._handle = AsyncMock()
+    await other.inbox._poll()
+    await asyncio.gather(*other.inbox.tasks)
+    other._handle.assert_not_awaited()
+
+    rows = (await db_session.scalars(select(ChannelInboxEvent).order_by(ChannelInboxEvent.id))).all()
+    assert [(row.event_id, row.status) for row in rows] == [
+        ("send-fails", "delivery_failed"), ("queued-before-disconnect", "delivery_failed"),
+    ]
+    await other.inbox.release_connection()
+
+
+async def test_wecom_proactive_delivery_is_forwarded_to_connected_replica(db_session, engine, monkeypatch):
+    from agent_platform.channels.wecom_bot.adapter import WeComBotAdapter
+    from agent_platform.channels.wecom_bot.ws_transport import WeComBotTransport
+
+    channel = config()
+    channel.channel_type, channel.mode = "wecom_bot", "websocket"
+    db_session.add(channel)
+    await db_session.commit()
+    owner = setup_worker(channel, engine, monkeypatch)
+    other = setup_worker(channel, engine, monkeypatch)
+    owner.adapter = WeComBotAdapter(channel.id, owner)
+    socket = AsyncMock(spec=WeComBotTransport)
+    socket.send_message.return_value = {"body": {"msgid": "sent"}}
+    owner.adapter.set_transport(socket)
+    other.adapter = WeComBotAdapter(channel.id, other)
+    assert await owner.inbox.reserve_connection()
+    owner.inbox.open_connection(Mock())
+    owner.inbox.start()
+    try:
+        assert await other.adapter.send_to_user("person", "reminder") == "sent"
+        socket.send_message.assert_awaited_once_with("person", {
+            "msgtype": "markdown", "markdown": {"content": "reminder"},
+        })
+    finally:
+        await owner.shutdown()
+        await owner.inbox.release_connection()
