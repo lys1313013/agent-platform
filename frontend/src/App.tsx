@@ -1,12 +1,14 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
+import { desktopBackendOrigin } from '@/lib/backendOrigin';
 // Imperative dialogs and notifications are used only after authentication.
 const AntdApp = lazy(() => import('antd/es/app'));
 const AppLayout = lazy(() => import('@/components/layout/AppLayout'));
 const PortalLayout = lazy(() => import('@/components/layout/PortalLayout'));
 
 const LoginPage = lazy(() => import('@/pages/LoginPage'));
+const DesktopServerSettings = lazy(() => import('@/components/DesktopServerSettings'));
 const RegisterPage = lazy(() => import('@/pages/RegisterPage'));
 const ChatPage = lazy(() => import('@/pages/ChatPage'));
 const RoomsPage = lazy(() => import('@/pages/RoomsPage'));
@@ -58,7 +60,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   if (!tenantId) {
     return <div role="status" className="p-6">{error
-      ? <button onClick={() => void loadProfile()}>加载账号信息失败，点击重试</button>
+      ? <>
+          <button onClick={() => void loadProfile()}>加载账号信息失败，点击重试</button>
+          {desktopBackendOrigin && <DesktopServerSettings />}
+        </>
       : '正在加载账号信息…'}</div>;
   }
   return <AntdApp>{children}</AntdApp>;

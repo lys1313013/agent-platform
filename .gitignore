@@ -13,6 +13,8 @@ __pycache__/
 # Node / frontend build
 node_modules/
 frontend/dist/
+frontend/.desktop/
+frontend/release/
 frontend/.vite/
 
 # IDE

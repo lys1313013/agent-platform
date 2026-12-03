@@ -1,6 +1,7 @@
 import type { Session, SessionDetail, ChatAttachment, ChatResponse, ChatRequest } from '../types';
 import { API_BASE, queryString, request, uploadForm } from './transport';
 import { openJsonEventStream, type EventStreamController } from './sse';
+import { openDesktopChatStream } from './desktopChat';
 
 // ---- Sessions ----
 
@@ -76,11 +77,12 @@ function openChatStream(
   path: string,
   onEvent: (event: Record<string, unknown>) => void,
   req?: ChatRequest | Record<string, never>,
+  conversationPath?: string,
 ): EventStreamController {
-  return openJsonEventStream(path, onEvent, {
+  return openDesktopChatStream(path, onEvent, {
     method: req ? 'POST' : 'GET',
     body: req ? JSON.stringify(req) : undefined,
-  });
+  }, conversationPath);
 }
 
 export const chatApi = {
@@ -96,8 +98,8 @@ export const chatApi = {
    * Calls `onEvent` for each SSE event, returns an AbortController
    * so the caller can detach the subscription; stopRun cancels execution.
    */
-  stream(req: ChatRequest, onEvent: (event: Record<string, unknown>) => void): EventStreamController {
-    return openChatStream('/chat/stream', onEvent, req);
+  stream(req: ChatRequest, onEvent: (event: Record<string, unknown>) => void, conversationPath?: string): EventStreamController {
+    return openChatStream('/chat/stream', onEvent, req, conversationPath);
   },
 
   latestRun(sessionId: string) {
@@ -112,8 +114,8 @@ export const chatApi = {
     return request<ChatRunInfo>(`/chat/runs/${id}/stop`, { method: 'POST' });
   },
 
-  resumeRun(id: string, onEvent: (event: Record<string, unknown>) => void): AbortController {
-    return openChatStream(`/chat/runs/${id}/resume`, onEvent, {});
+  resumeRun(id: string, onEvent: (event: Record<string, unknown>) => void, conversationPath?: string): AbortController {
+    return openChatStream(`/chat/runs/${id}/resume`, onEvent, {}, conversationPath);
   },
 
   /**
@@ -137,8 +139,8 @@ export const chatApi = {
 
   /** Build the WebSocket URL for a session (legacy) */
   wsUrl(sessionId: string): string {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.host;
-    return `${protocol}//${host}${API_BASE}/chat/ws/${sessionId}`;
+    const url = new URL(`${API_BASE}/chat/ws/${encodeURIComponent(sessionId)}`, window.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return url.href;
   },
 };

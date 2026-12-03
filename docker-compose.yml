@@ -74,7 +74,7 @@ services:
       STORAGE_SECURE: ${STORAGE_SECURE:-false}
       HOST: 0.0.0.0
       PORT: 8100
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,aio://desktop}
       SERVER_URL: ${SERVER_URL:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}

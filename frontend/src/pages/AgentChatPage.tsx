@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useChatStore } from '@/stores/chatStore';
 import { usePetStore } from '@/stores/petStore';
-import { chatApi, sessionsApi } from '@/lib/api';
+import { sessionsApi } from '@/lib/api';
 import { useMessageQueue } from '@/hooks/useMessageQueue';
 import { useChatStream } from '@/hooks/useChatStream';
 import { handleUiActionEvent } from '@/hooks/useUiActionEvents';
@@ -33,8 +33,9 @@ export default function AgentChatPage() {
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
-  const { run, stopping, resume, streaming, error, setError, abortRef, turnSessionIdRef, beginTurn, interrupt } =
+  const { run, stopping, resume, streaming, error, setError, abortRef, turnSessionIdRef, beginTurn, sendTurn, interrupt } =
     useChatStream({
+      desktopChatRoute: agentId ? `/agents/${agentId}/chat` : undefined,
       onEvent: (event) => {
         // ui_* 页内操作事件统一进全局 store（runner 在 AppLayout 执行）
         if (handleUiActionEvent(event)) return true;
@@ -151,24 +152,17 @@ export default function AgentChatPage() {
       }
 
 
-      const consume = beginTurn(sessionId);
       usePetStore.getState().startTask(sessionId, content || '文件任务', agentId);
 
-      // Start SSE stream
-      const controller = chatApi.stream(
-        {
-          session_id: sessionId, browser_grant_id: browser?.grantId,
-          agent_id: agentId,
-          message: content,
-          attachments: attachments.length > 0 ? attachments : null,
-          file_attachments: fileAttachments && fileAttachments.length > 0 ? fileAttachments : null,
-          page_context: buildPageContext(),
-        },
-        consume,
-      );
-
-      abortRef.current = controller;
-      if (!await controller.accepted) return false;
+      const accepted = await sendTurn({
+        session_id: sessionId, browser_grant_id: browser?.grantId,
+        agent_id: agentId,
+        message: content,
+        attachments: attachments.length > 0 ? attachments : null,
+        file_attachments: fileAttachments && fileAttachments.length > 0 ? fileAttachments : null,
+        page_context: buildPageContext(),
+      });
+      if (!accepted) return false;
       addMessage(sessionId, {
         id: `msg-user-${Date.now()}`,
         role: 'user',
@@ -179,7 +173,7 @@ export default function AgentChatPage() {
       });
       return true;
     },
-    [activeSessionId, sessions, agentId, navigate, createSession, renameSession, addMessage, message, beginTurn, abortRef],
+    [activeSessionId, sessions, agentId, navigate, createSession, renameSession, addMessage, message, sendTurn],
   );
 
   handleSendRef.current = handleSend;

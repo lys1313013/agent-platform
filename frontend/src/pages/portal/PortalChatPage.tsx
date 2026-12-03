@@ -2,7 +2,7 @@ import type { BrowserAuthorization } from '@/lib/api/localBrowser';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useOutletContext } from 'react-router-dom';
 import { useChatStore } from '@/stores/chatStore';
-import { chatApi, portalApi } from '@/lib/api';
+import { portalApi } from '@/lib/api';
 import { useMessageQueue } from '@/hooks/useMessageQueue';
 import { useChatStream } from '@/hooks/useChatStream';
 import ChatRunNotice from '@/components/chat/ChatRunNotice';
@@ -37,8 +37,9 @@ export default function PortalChatPage() {
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
-  const { run, stopping, resume, streaming, error, setError, abortRef, beginTurn, interrupt } =
+  const { run, stopping, resume, streaming, error, setError, sendTurn, interrupt } =
     useChatStream({
+      desktopChatRoute: agentId ? `/portal/agents/${agentId}/chat` : undefined,
       onDone: (_sid, { flush }) => {
         refreshSessions(agentId);
         if (flush) flushNextRef.current();
@@ -110,20 +111,13 @@ export default function PortalChatPage() {
       }
 
 
-      const consume = beginTurn(sessionId);
-
-      const controller = chatApi.stream(
-        {
-          session_id: sessionId, browser_grant_id: browser?.grantId,
-          agent_id: agentId,
-          message: content,
-          attachments: attachments.length > 0 ? attachments : null,
-        },
-        consume,
-      );
-
-      abortRef.current = controller;
-      if (!await controller.accepted) return false;
+      const accepted = await sendTurn({
+        session_id: sessionId, browser_grant_id: browser?.grantId,
+        agent_id: agentId,
+        message: content,
+        attachments: attachments.length > 0 ? attachments : null,
+      });
+      if (!accepted) return false;
       addMessage(sessionId, {
         id: `msg-user-${Date.now()}`,
         role: 'user',
@@ -133,7 +127,7 @@ export default function PortalChatPage() {
       });
       return true;
     },
-    [activeSessionId, sessions, agentId, navigate, createSession, renameSession, addMessage, message, beginTurn, abortRef],
+    [activeSessionId, sessions, agentId, navigate, createSession, renameSession, addMessage, message, sendTurn],
   );
 
   handleSendRef.current = handleSend;
