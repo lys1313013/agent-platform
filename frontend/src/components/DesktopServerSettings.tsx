@@ -1,31 +1,22 @@
 import { useId, useState } from 'react';
-import { Button, Form, Input, Modal, Typography } from 'antd';
-import { desktopBackendOrigin } from '@/lib/backendOrigin';
+import { Alert, Button, Form, Input, Typography } from 'antd';
 
-export default function DesktopServerSettings() {
+export default function DesktopServerSettings({ settings }: { settings: NonNullable<Window['aioDesktopSettings']> }) {
   const inputId = useId();
-  const [editing, setEditing] = useState(false);
-  const [address, setAddress] = useState('');
+  const [address, setAddress] = useState(settings.backendOrigin);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const desktop = desktopBackendOrigin ? window.aioDesktop : undefined;
-
-  if (!desktop) return null;
-
-  const open = () => {
-    setAddress(desktop.backendOrigin);
-    setError(null);
-    setEditing(true);
-  };
+  const [error, setError] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get('connection') === 'failed'
+      ? '暂时无法打开服务器网页。请检查服务地址和网络后重试。'
+      : null,
+  );
 
   const save = async () => {
     if (saving) return;
     setSaving(true);
     setError(null);
     try {
-      const message = await desktop.saveBackendOrigin(address);
-      if (message) setError(message);
-      else setEditing(false);
+      setError(await settings.saveBackendOrigin(address));
     } catch {
       setError('无法保存服务器地址，请重试');
     } finally {
@@ -34,26 +25,12 @@ export default function DesktopServerSettings() {
   };
 
   return (
-    <div className="text-center">
-      <Button type="link" onClick={open}>服务器地址</Button>
-      <Typography.Text type="secondary" className="block break-all">{desktop.backendOrigin}</Typography.Text>
-      <Modal
-        title="配置服务器地址"
-        open={editing}
-        okText="保存并连接"
-        cancelText="取消"
-        onOk={save}
-        onCancel={() => { if (!saving) setEditing(false); }}
-        confirmLoading={saving}
-        cancelButtonProps={{ disabled: saving }}
-      >
-        <Form layout="vertical" component={false}>
-          <Form.Item
-            label="服务器地址"
-            htmlFor={inputId}
-            validateStatus={error ? 'error' : undefined}
-            help={error && <span id={inputId + '-error'}>{error}</span>}
-          >
+    <main className="flex min-h-screen items-center justify-center bg-background px-6 py-8">
+      <div className="w-full max-w-sm">
+        <Typography.Title level={3}>配置服务器地址</Typography.Title>
+        {error && <Alert className="mb-4" type="error" showIcon title={error} />}
+        <Form layout="vertical" onFinish={save}>
+          <Form.Item label="服务器地址" htmlFor={inputId}>
             <Input
               id={inputId}
               value={address}
@@ -61,17 +38,15 @@ export default function DesktopServerSettings() {
                 setAddress(event.target.value);
                 setError(null);
               }}
-              onPressEnter={save}
               placeholder="https://agent.example.com"
               disabled={saving}
               autoComplete="off"
               spellCheck={false}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? inputId + '-error' : undefined}
             />
           </Form.Item>
+          <Button type="primary" htmlType="submit" loading={saving} block>保存并连接</Button>
         </Form>
-      </Modal>
-    </div>
+      </div>
+    </main>
   );
 }

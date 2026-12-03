@@ -2,7 +2,6 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import { Form, Input, Button, Alert, Typography } from 'antd';
 import BrandLogo from '@/components/BrandLogo';
-import DesktopServerSettings from '@/components/DesktopServerSettings';
 
 const { Title, Text } = Typography;
 
@@ -89,7 +88,6 @@ export default function LoginPage() {
             <Link to="/register">立即注册</Link>
           </Text>
         </div>
-        <DesktopServerSettings />
       </div>
     </div>
   );

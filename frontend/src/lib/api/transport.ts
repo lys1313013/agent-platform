@@ -1,10 +1,9 @@
 import { assertBrowserContext, expectedTenant, expectedUser, tokenStorage } from '../auth';
 import { assertAuthGeneration, getAuthGeneration, getAuthSignal, onAuthSessionChange } from '../authSession';
 import { withRefreshLock } from './refreshLock';
-import { apiBase as API_BASE } from '../backendOrigin';
 import type { TokenPair } from '../types';
 
-export { API_BASE };
+export const API_BASE = '/api';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {

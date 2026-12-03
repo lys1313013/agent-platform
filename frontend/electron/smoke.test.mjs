@@ -6,20 +6,30 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { _electron as electron } from 'playwright';
 
-test('desktop login switches servers, isolates storage, and remembers the address after restart', async t => {
+const webRoot = path.resolve('.desktop/dist');
+const assetTypes = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.html': 'text/html' };
+
+async function serveWebRequest(req, res) {
+  const { pathname } = new URL(req.url, 'http://localhost');
+  const file = path.resolve(webRoot, path.extname(pathname) ? '.' + pathname : 'index.html');
+  if (!file.startsWith(webRoot + path.sep)) return res.writeHead(404).end();
+  const body = await readFile(file).catch(() => null);
+  if (!body) return res.writeHead(404).end();
+  return res.writeHead(200, { 'Content-Type': assetTypes[path.extname(file)] ?? 'application/octet-stream' }).end(body);
+}
+
+test('local settings recover an offline server, open the configured site, and remember it after restart', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'aio-desktop-server-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const defaultOrigin = 'http://localhost:18100';
   let login;
   const server = createServer(async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', 'aio://desktop');
-    res.setHeader('Access-Control-Allow-Headers', 'content-type');
+    if (!req.url.startsWith('/api/')) return serveWebRequest(req, res);
     res.setHeader('Content-Type', 'application/json');
-    if (req.method === 'OPTIONS') return res.writeHead(204).end();
     if (req.method === 'POST' && req.url === '/api/auth/login') {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      login = JSON.parse(Buffer.concat(chunks));
+      login = { origin: req.headers.origin, body: JSON.parse(Buffer.concat(chunks)) };
       return res.writeHead(401).end(JSON.stringify({ detail: '新服务器拒绝了测试登录' }));
     }
     res.writeHead(404).end();
@@ -35,17 +45,20 @@ test('desktop login switches servers, isolates storage, and remembers the addres
   await writeFile(manifestPath, JSON.stringify({ ...manifest, backendOrigin: defaultOrigin }));
   const profile = path.join(dir, 'profile');
   const launch = () => electron.launch({ args: [bundle, '--user-data-dir=' + profile] });
-  const openSettings = page => page.getByRole('button', { name: '服务器地址', exact: true }).click();
   const saveAddress = page => page.getByRole('button', { name: '保存并连接' }).click();
   const serverAddress = page => page.getByRole('textbox', { name: '服务器地址' });
   const storageKey = 'desktop-server-test';
 
   const app = await launch();
   try {
-    const page = await app.firstWindow();
-    await page.getByText(defaultOrigin, { exact: true }).waitFor();
+    const page = await t.waitFor(() => {
+      const localSettings = app.windows().find(window => window.url().startsWith('aio://desktop/'));
+      assert.ok(localSettings);
+      return localSettings;
+    });
+    await page.getByText('暂时无法打开服务器网页。请检查服务地址和网络后重试。').waitFor();
     await page.evaluate(key => localStorage.setItem(key, 'default-server'), storageKey);
-    await openSettings(page);
+    assert.equal(await page.evaluate(() => typeof globalThis.aioDesktop), 'undefined');
     assert.equal(await serverAddress(page).inputValue(), defaultOrigin);
     await serverAddress(page).fill(selectedOrigin + '/api');
     await saveAddress(page);
@@ -55,8 +68,9 @@ test('desktop login switches servers, isolates storage, and remembers the addres
     const switchedWindow = app.waitForEvent('window');
     await saveAddress(page).catch(error => { if (!page.isClosed()) throw error; });
     const switchedPage = await switchedWindow;
-    await switchedPage.getByText(selectedOrigin, { exact: true }).waitFor();
-    assert.equal(switchedPage.url(), 'aio://desktop/login');
+    await switchedPage.getByPlaceholder('alice').waitFor();
+    assert.equal(switchedPage.url(), selectedOrigin + '/login');
+    assert.equal(await switchedPage.evaluate(() => typeof globalThis.aioDesktopSettings), 'undefined');
     assert.equal(page.isClosed(), true);
     assert.equal(await switchedPage.evaluate(key => localStorage.getItem(key), storageKey), null);
 
@@ -64,7 +78,9 @@ test('desktop login switches servers, isolates storage, and remembers the addres
     await switchedPage.locator('input[type=password]').fill('fixture-password');
     await switchedPage.locator('button[type=submit]').click();
     await switchedPage.getByText('新服务器拒绝了测试登录').waitFor();
-    assert.deepEqual(login, { username_or_email: 'desktop-test', password: 'fixture-password' });
+    assert.deepEqual(login, {
+      origin: selectedOrigin, body: { username_or_email: 'desktop-test', password: 'fixture-password' },
+    });
     await switchedPage.evaluate(key => localStorage.setItem(key, 'selected-server'), storageKey);
   } finally {
     await app.close();
@@ -73,21 +89,21 @@ test('desktop login switches servers, isolates storage, and remembers the addres
   const restartedApp = await launch();
   try {
     const page = await restartedApp.firstWindow();
-    await page.getByText(selectedOrigin, { exact: true }).waitFor();
+    await page.getByPlaceholder('alice').waitFor();
+    assert.equal(page.url(), selectedOrigin + '/login');
     assert.equal(await page.evaluate(key => localStorage.getItem(key), storageKey), 'selected-server');
-    await openSettings(page);
-    await serverAddress(page).fill(defaultOrigin);
-    const switchedWindow = restartedApp.waitForEvent('window');
-    await saveAddress(page).catch(error => { if (!page.isClosed()) throw error; });
-    const switchedPage = await switchedWindow;
-    await switchedPage.getByText(defaultOrigin, { exact: true }).waitFor();
-    assert.equal(await switchedPage.evaluate(key => localStorage.getItem(key), storageKey), 'default-server');
+    const menuWindow = restartedApp.waitForEvent('window');
+    await restartedApp.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('server-settings').click());
+    const settingsPage = await menuWindow;
+    await serverAddress(settingsPage).waitFor();
+    assert.equal(await serverAddress(settingsPage).inputValue(), selectedOrigin);
+    assert.equal(await settingsPage.evaluate(key => localStorage.getItem(key), storageKey), null);
   } finally {
     await restartedApp.close();
   }
 });
 
-test('packaged assets support offline navigation, login, and chat completion notifications', async t => {
+test('the installed shell supports same-origin login, navigation, and chat completion notifications', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'aio-desktop-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const server = createServer();
@@ -99,16 +115,14 @@ test('packaged assets support offline navigation, login, and chat completion not
   const agent = { id: 'fixture', name: '桌面测试智能体' };
   const chatSession = { id: 'chat-fixture', agent_id: agent.id, title: '桌面对话' };
   const messages = [];
-  const chatUrl = `aio://desktop/portal/agents/${agent.id}/chat/${chatSession.id}`;
+  const chatUrl = `${backendOrigin}/portal/agents/${agent.id}/chat/${chatSession.id}`;
   let run = null;
   let completeTurn;
   let login;
   let portalHeaders;
   server.on('request', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', 'aio://desktop');
-    res.setHeader('Access-Control-Allow-Headers', 'content-type,authorization,x-expected-user-id,x-expected-tenant-id');
+    if (!req.url.startsWith('/api/')) return serveWebRequest(req, res);
     res.setHeader('Content-Type', 'application/json');
-    if (req.method === 'OPTIONS') return res.writeHead(204).end();
     if (req.method === 'POST' && req.url === '/api/auth/login') {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -154,23 +168,23 @@ test('packaged assets support offline navigation, login, and chat completion not
   try {
     const page = await app.firstWindow();
     await page.getByPlaceholder('alice').waitFor();
-    assert.equal(page.url(), 'aio://desktop/login');
+    assert.equal(page.url(), backendOrigin + '/login');
     assert.equal(await page.evaluate(() => typeof globalThis.require), 'undefined');
     await page.getByRole('link', { name: '立即注册' }).click();
     await page.reload();
     await page.getByPlaceholder('alice@example.com').waitFor();
-    assert.equal(page.url(), 'aio://desktop/register');
-    await page.goto('aio://desktop/login');
+    assert.equal(page.url(), backendOrigin + '/register');
+    await page.goto(backendOrigin + '/login');
     await page.getByPlaceholder('alice').fill('desktop-test');
     await page.locator('input[type=password]').fill('fixture-password');
     await page.locator('button[type=submit]').click();
     await page.getByText('桌面测试智能体').waitFor();
-    assert.equal(page.url(), 'aio://desktop/portal');
+    assert.equal(page.url(), backendOrigin + '/portal');
     assert.equal(portalHeaders.authorization, 'Bearer ' + token);
     assert.equal(portalHeaders['x-expected-user-id'], 'desktop-user');
     assert.equal(portalHeaders['x-expected-tenant-id'], 'desktop-tenant');
     assert.deepEqual(login, {
-      origin: 'aio://desktop', body: { username_or_email: 'desktop-test', password: 'fixture-password' },
+      origin: backendOrigin, body: { username_or_email: 'desktop-test', password: 'fixture-password' },
     });
 
     // Exercise the real renderer and main process, independent of the host OS notification settings.
@@ -204,7 +218,8 @@ test('packaged assets support offline navigation, login, and chat completion not
 
     await send('切换到其他页面');
     await page.getByRole('button', { name: '智能体平台' }).click();
-    await page.waitForURL('aio://desktop/portal');
+    await page.waitForURL(backendOrigin + '/portal');
+    await window.evaluate(window => window.focus());
     completeTurn('离开对话后的回复');
     await t.waitFor(async () => assert.equal(await app.evaluate(() => globalThis.chatCompletions), 2));
     assert.equal(await page.getByRole('button', { name: '查看对话' }).count(), 0);
@@ -215,7 +230,7 @@ test('packaged assets support offline navigation, login, and chat completion not
 
     await send('切换到其他窗口');
     await page.getByRole('button', { name: '智能体平台' }).click();
-    await page.waitForURL('aio://desktop/portal');
+    await page.waitForURL(backendOrigin + '/portal');
     await app.evaluate(({ BrowserWindow }) => {
       globalThis.otherWindow = new BrowserWindow({ width: 400, height: 300 });
       globalThis.otherWindow.focus();

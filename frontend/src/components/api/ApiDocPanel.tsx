@@ -21,7 +21,6 @@ import {
   Tooltip,
   Empty,
 } from 'antd';
-import { desktopBackendOrigin } from '@/lib/backendOrigin';
 import { agentApiApi } from '@/lib/api';
 import { tokenStorage } from '@/lib/auth';
 import type { AgentApiDoc, AgentVersion } from '@/lib/types';
@@ -44,7 +43,7 @@ export default function ApiDocPanel({ agentId, onClose, embedded }: Props) {
   const [loading, setLoading] = useState(true);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [baseUrl, setBaseUrl] = useState(desktopBackendOrigin ?? window.location.origin);
+  const [baseUrl, setBaseUrl] = useState(window.location.origin);
   const [useCurrentToken, setUseCurrentToken] = useState(false);
 
   const tokenPlaceholder = useCurrentToken

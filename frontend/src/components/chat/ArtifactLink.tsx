@@ -1,6 +1,5 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { App } from 'antd';
-import { desktopBackendOrigin } from '@/lib/backendOrigin';
 import { webpagesApi, workspacesApi } from '@/lib/api';
 import { useWebpagePreviewStore } from '@/stores/webpagePreviewStore';
 import { parseArtifactLink, workspaceRelativePath } from './artifacts';
@@ -36,11 +35,11 @@ export default function ArtifactLink({ href = '', children, workspaceId }: {
         store.openPreview({ pageId: artifact.pageId, title });
       } else {
         // 在用户点击时打开窗口，避免异步请求后被浏览器当作弹窗拦截。
-        const popup = desktopBackendOrigin ? null : window.open('about:blank', '_blank');
+        const popup = window.aioDesktop ? null : window.open('about:blank', '_blank');
         if (popup) popup.opener = null;
         try {
           const { url } = await webpagesApi.getAccess(artifact.pageId);
-          if (desktopBackendOrigin) window.open(url, '_blank', 'noopener');
+          if (window.aioDesktop) window.open(url, '_blank', 'noopener');
           else if (popup) popup.location.replace(url);
           else message.error('请允许弹出窗口后重试');
         } catch {

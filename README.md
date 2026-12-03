@@ -108,7 +108,7 @@ cd frontend && pnpm run dev
 
 ### Electron 桌面端
 
-桌面版将同一套 React 页面和静态资源装入安装包，首次打开和刷新页面都从本机读取。点击登录页的「服务器地址」，填入地址后选择「保存并连接」，桌面端会立即切换并记住地址。登录状态按服务地址分别保存。远程服务使用 HTTPS，本机可用 HTTP，填写到域名和端口即可。首次使用默认连接 `http://localhost:8100`。
+桌面版直接打开所选服务器的网页，登录和其他请求使用网页提供的同源接口。通过桌面应用菜单的「服务器地址」，或使用 macOS 的 `⌘,`、Windows/Linux 的 `Ctrl+,`，可以填写地址并选择「保存并连接」。页面无法打开时，桌面端会显示本地地址设置。登录状态按服务地址分别保存。远程服务使用 HTTPS，本机可用 HTTP，填写网页使用的域名和端口即可。首次使用默认打开 `http://localhost:1717`。
 
 ```bash
 cd frontend
@@ -121,7 +121,7 @@ pnpm run desktop:start
 AIO_DESKTOP_SERVER_URL=https://agent.example.com pnpm run desktop:build
 ```
 
-安装包位于 `frontend/release/`。macOS 生成 DMG，Windows 生成 NSIS 安装程序，Linux 生成 AppImage。已有后端部署若显式设置了 `CORS_ORIGINS`，在原列表中追加 `aio://desktop` 并重启后端。Web 仍使用 `pnpm run build` 和同源 `/api`。
+安装包位于 `frontend/release/`。macOS 生成 DMG，Windows 生成 NSIS 安装程序，Linux 生成 AppImage。
 
 ### 其他命令
 
@@ -148,7 +148,7 @@ cd frontend && pnpm run lint          # ESLint（JavaScript / TypeScript / React
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | 访问令牌有效期（分钟） |
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | `7` | 刷新令牌有效期（天） |
 | `HOST` / `PORT` | `0.0.0.0` / `8100` | API 服务绑定地址 |
-| `CORS_ORIGINS` | `http://localhost:1717,http://localhost:3000,aio://desktop` | 允许的跨域来源 |
+| `CORS_ORIGINS` | `http://localhost:1717,http://localhost:3000` | 允许的跨域来源 |
 | `AGENT_TRUST_LEVEL` | `auto_all` | 工具执行信任级别：`ask_always` / `ask_dangerous` / `auto_all` |
 | `SANDBOX_IMAGE` | `crpi-yvha9coypdedaafa.cn-beijing.personal.cr.aliyuncs.com/lys1313013/agent-platform-sandbox:latest` | 沙箱 Docker 镜像 |
 
