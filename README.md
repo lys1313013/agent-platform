@@ -106,6 +106,23 @@ cd frontend && pnpm run dev
 
 前端：**http://localhost:1717**（`/api` 请求自动代理到后端）
 
+### Electron 桌面端
+
+桌面版直接打开所选服务器的网页，登录和其他请求使用网页提供的同源接口。通过桌面应用菜单的「服务器地址」，或使用 macOS 的 `⌘,`、Windows/Linux 的 `Ctrl+,`，可以填写地址并选择「保存并连接」。页面无法打开时，桌面端会显示本地地址设置。登录状态按服务地址分别保存。远程服务使用 HTTPS，本机可用 HTTP，填写网页使用的域名和端口即可。首次使用默认打开 `http://localhost:1717`。
+
+```bash
+cd frontend
+pnpm run desktop:start
+```
+
+构建当前操作系统的安装包时，可以预设首次使用的服务地址。PowerShell 中先设置 `$env:AIO_DESKTOP_SERVER_URL`，再运行打包命令。
+
+```bash
+AIO_DESKTOP_SERVER_URL=https://agent.example.com pnpm run desktop:build
+```
+
+安装包位于 `frontend/release/`。macOS 生成 DMG，Windows 生成 NSIS 安装程序，Linux 生成 AppImage。
+
 ### 其他命令
 
 ```bash

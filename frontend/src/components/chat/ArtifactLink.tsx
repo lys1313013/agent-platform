@@ -35,11 +35,12 @@ export default function ArtifactLink({ href = '', children, workspaceId }: {
         store.openPreview({ pageId: artifact.pageId, title });
       } else {
         // 在用户点击时打开窗口，避免异步请求后被浏览器当作弹窗拦截。
-        const popup = window.open('about:blank', '_blank');
+        const popup = window.aioDesktop ? null : window.open('about:blank', '_blank');
         if (popup) popup.opener = null;
         try {
           const { url } = await webpagesApi.getAccess(artifact.pageId);
-          if (popup) popup.location.replace(url);
+          if (window.aioDesktop) window.open(url, '_blank', 'noopener');
+          else if (popup) popup.location.replace(url);
           else message.error('请允许弹出窗口后重试');
         } catch {
           popup?.close();

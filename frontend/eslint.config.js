@@ -6,9 +6,9 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 
 export default defineConfig([
-  globalIgnores(['dist/**', 'coverage/**', 'test-results/**', 'vite.config.js', '*.d.ts', '*.tsbuildinfo']),
+  globalIgnores(['dist/**', '.desktop/**', 'release/**', 'coverage/**', 'test-results/**', 'vite.config.js', '*.d.ts', '*.tsbuildinfo']),
   {
-    files: ['**/*.{js,mjs,cjs,ts,tsx}'],
+    files: ['**/*.{js,mjs,cjs,ts,tsx,mts,cts}'],
     extends: [js.configs.recommended],
     rules: {
       // Some best-effort cleanup and optional integrations intentionally ignore failures.
@@ -16,11 +16,11 @@ export default defineConfig([
     },
   },
   {
-    files: ['*.{js,mjs,cjs,ts}'],
+    files: ['*.{js,mjs,cjs,ts}', 'electron/**/*.{mjs,mts,cts}'],
     languageOptions: { globals: globals.node },
   },
   {
-    files: ['**/*.{ts,tsx}'],
+    files: ['**/*.{ts,tsx,mts,cts}'],
     extends: [tseslint.configs.recommended],
     rules: {
       '@typescript-eslint/no-unused-vars': ['error', {

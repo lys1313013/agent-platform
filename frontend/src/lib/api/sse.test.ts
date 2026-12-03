@@ -99,6 +99,35 @@ describe('stream API adapters', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('tracks desktop completion after the page detaches and the connection drops', async () => {
+    vi.useFakeTimers();
+    try {
+      const notifyChatComplete = vi.fn();
+      vi.stubGlobal('aioDesktop', { notifyChatComplete });
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { source = controller; } })))
+        .mockResolvedValueOnce(response('data:{"type":"done","sequence":2}\n\ndata:{"type":"run_status","status":"completed"}\n\n'));
+      const receive = vi.fn();
+      const view = chatApi.stream({ message: 'hi', session_id: 's1' }, receive, '/chat/s1');
+      expect(await view.accepted).toBe(true);
+      source.enqueue(bytes('data:{"type":"run","id":"r1"}\n\ndata:{"type":"text_delta","sequence":1}\n\n'));
+      await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(2));
+      view.abort();
+      source.error(new Error('connection lost'));
+
+      await vi.waitFor(() => expect(notifyChatComplete).toHaveBeenCalledWith('/chat/s1'), { timeout: 3000 });
+      expect(notifyChatComplete).toHaveBeenCalledTimes(1);
+      expect(receive).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      const [url, options] = vi.mocked(fetch).mock.calls[1];
+      expect(url).toBe('/api/chat/runs/r1/events?after=1');
+      expect(options?.method ?? 'GET').toBe('GET');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves the pet JSON fallback without opening a reader', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ fallback: true, text: 'hello', quota_exceeded: true }), {
       headers: { 'Content-Type': 'application/json' },

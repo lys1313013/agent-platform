@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatStore } from '@/stores/chatStore';
 import { chatApi, type ChatRunInfo } from '@/lib/api';
-import type { StreamingState } from '@/lib/types';
+import type { ChatRequest, StreamingState } from '@/lib/types';
 
 function mergeFileChanges(
   current: import('@/lib/types').FileChangeInfo[],
@@ -37,6 +37,8 @@ export type ChatStreamEvent = Record<string, unknown> & { type?: string };
 
 export interface UseChatStreamOptions {
   sessionId?: string | null;
+  /** Base route for opening a conversation from a desktop notification. */
+  desktopChatRoute?: string;
   /**
    * 事件前置钩子，在所有内置处理之前调用。
    * 返回 true 表示事件已被消费（如 ui_* 页内操作事件），跳过后续内置处理。
@@ -65,6 +67,7 @@ export interface UseChatStreamOptions {
 export function useChatStream(options: UseChatStreamOptions = {}) {
   const [streaming, setStreaming] = useState<StreamingState>(IDLE_STREAMING);
   const [error, setError] = useState<string | null>(null);
+  const { desktopChatRoute } = options;
   const selectedSessionId = useChatStore((state) => state.activeSessionId);
   const activeSessionId = options.sessionId === undefined ? selectedSessionId : options.sessionId;
   const [run, setRun] = useState<ChatRunInfo | null>(null);
@@ -144,6 +147,17 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       if (generation === generationRef.current) consumeRef.current(event);
     };
   }, []);
+
+  const conversationPath = useCallback((id: string) => (
+    desktopChatRoute ? `${desktopChatRoute}/${encodeURIComponent(id)}` : undefined
+  ), [desktopChatRoute]);
+
+  const sendTurn = useCallback((req: ChatRequest & { session_id: string }) => {
+    const consume = beginTurn(req.session_id);
+    const controller = chatApi.stream(req, consume, conversationPath(req.session_id));
+    abortRef.current = controller;
+    return controller.accepted;
+  }, [beginTurn, conversationPath]);
 
   const disconnect = useCallback(() => {
     if (textFrameRef.current !== null) cancelAnimationFrame(textFrameRef.current);
@@ -696,8 +710,8 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     const task = runRef.current;
     if (!task?.can_resume) return;
     const consume = beginTurn(task.session_id, { flushOnDone: false });
-    abortRef.current = chatApi.resumeRun(task.id, consume);
-  }, [beginTurn]);
+    abortRef.current = chatApi.resumeRun(task.id, consume, conversationPath(task.session_id));
+  }, [beginTurn, conversationPath]);
 
   return {
     run,
@@ -712,6 +726,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     /** 当前轮会话 id（只读场景用，如 onEvent 前置钩子需要会话上下文） */
     turnSessionIdRef,
     beginTurn,
+    sendTurn,
     interrupt,
     handleEvent,
   };

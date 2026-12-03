@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useChatStore } from '@/stores/chatStore';
 import { usePetStore } from '@/stores/petStore';
-import { chatApi } from '@/lib/api';
 import { useMessageQueue } from '@/hooks/useMessageQueue';
 import { useChatStream } from '@/hooks/useChatStream';
 import { handleUiActionEvent } from '@/hooks/useUiActionEvents';
@@ -30,8 +29,9 @@ export default function ChatPage() {
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
-  const { run, stopping, resume, streaming, error, setError, abortRef, turnSessionIdRef, beginTurn, interrupt } =
+  const { run, stopping, resume, streaming, error, setError, turnSessionIdRef, sendTurn, interrupt } =
     useChatStream({
+      desktopChatRoute: '/chat',
       onEvent: (event) => {
         // ui_* 页内操作事件统一进全局 store
         if (handleUiActionEvent(event)) return true;
@@ -96,17 +96,10 @@ export default function ChatPage() {
       }
 
 
-      const consume = beginTurn(sessionId);
       usePetStore.getState().startTask(sessionId, content);
 
-      // Start SSE stream
-      const controller = chatApi.stream(
-        { session_id: sessionId, browser_grant_id: browser?.grantId, message: content, attachments, file_attachments: fileAttachments, page_context: buildPageContext() },
-        consume,
-      );
-
-      abortRef.current = controller;
-      if (!await controller.accepted) return false;
+      const accepted = await sendTurn({ session_id: sessionId, browser_grant_id: browser?.grantId, message: content, attachments, file_attachments: fileAttachments, page_context: buildPageContext() });
+      if (!accepted) return false;
       addMessage(sessionId, {
         id: `msg-user-${Date.now()}`,
         role: 'user',
@@ -115,7 +108,7 @@ export default function ChatPage() {
       });
       return true;
     },
-    [activeSessionId, sessions, navigate, createSession, renameSession, addMessage, message, beginTurn, abortRef],
+    [activeSessionId, sessions, navigate, createSession, renameSession, addMessage, message, sendTurn],
   );
 
   handleSendRef.current = handleSend;
