@@ -15,6 +15,7 @@ import { Alert, App, Button, Drawer, Skeleton } from 'antd';
 import { PlusOutlined, ArrowLeftOutlined, MenuOutlined } from '@ant-design/icons';
 import type { PortalAgent, ChatAttachment } from '@/lib/types';
 import { getAgentIcon } from '@/lib/agent-icons';
+import PortalAgentSwitcher from './PortalAgentSwitcher';
 import './PortalChatPage.css';
 
 /**
@@ -23,23 +24,31 @@ import './PortalChatPage.css';
  */
 export default function PortalChatPage() {
   const { agentId, sessionId: urlSessionId } = useParams<{ agentId: string; sessionId?: string }>();
+  if (!agentId) return null;
+  return <PortalAgentChat key={agentId} agentId={agentId} activeSessionId={urlSessionId ?? null} />;
+}
+
+function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; activeSessionId: string | null }) {
   const navigate = useNavigate();
   const { navigation } = useOutletContext<PortalOutletContext>();
   const chatRef = useRef<HTMLDivElement>(null);
   const isMobile = useMobileChatViewport(chatRef);
   const [menuOpen, setMenuOpen] = useState(false);
-  const { activeSessionId, sessions, messages, messagesLoading, addMessage, createSession, renameSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
+  const { sessions, messages, messagesLoading, addMessage, createSession, renameSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
   const { message } = App.useApp();
   const [creatingSession, setCreatingSession] = useState(false);
+  const creatingSessionRef = useRef(false);
+  const mountedRef = useRef(false);
   const [agent, setAgent] = useState<PortalAgent | null>(null);
   const [agentLoading, setAgentLoading] = useState(true);
-  useEffect(() => { setMenuOpen(false); }, [isMobile, agentId, urlSessionId]);
+  useEffect(() => { setMenuOpen(false); }, [isMobile, activeSessionId]);
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
   const { run, stopping, resume, streaming, error, setError, sendTurn, interrupt } =
     useChatStream({
-      desktopChatRoute: agentId ? `/portal/agents/${agentId}/chat` : undefined,
+      sessionId: activeSessionId,
+      desktopChatRoute: `/portal/agents/${agentId}/chat`,
       onDone: (_sid, { flush }) => {
         refreshSessions(agentId);
         if (flush) flushNextRef.current();
@@ -59,45 +68,60 @@ export default function PortalChatPage() {
 
   // Load agent info（门户脱敏接口）
   useEffect(() => {
-    if (!agentId) return;
+    let active = true;
+    mountedRef.current = true;
     setAgentLoading(true);
     portalApi
       .getAgent(agentId)
-      .then(setAgent)
-      .catch((err) => message.error(`加载智能体失败：${err.message}`))
-      .finally(() => setAgentLoading(false));
+      .then((detail) => { if (active) setAgent(detail); })
+      .catch((err) => { if (active) message.error(`加载智能体失败：${err.message}`); })
+      .finally(() => { if (active) setAgentLoading(false); });
+    return () => {
+      active = false;
+      mountedRef.current = false;
+    };
   }, [agentId, message]);
 
   // Sync URL → store（同 AgentChatPage：无 sessionId 时清空残留会话）
   useEffect(() => {
-    if (urlSessionId && urlSessionId !== activeSessionId) {
-      setActiveSession(urlSessionId);
-    } else if (!urlSessionId && activeSessionId) {
-      setActiveSession(null);
+    if (activeSessionId !== useChatStore.getState().activeSessionId) {
+      setActiveSession(activeSessionId);
     }
-  }, [urlSessionId, agentId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeSessionId, setActiveSession]);
 
   // 只在 agent 变化时加载会话列表（点击历史项仅改 URL，不重新拉取）
   useEffect(() => {
-    if (!agentId) return;
-    if (urlSessionId) {
+    if (activeSessionId) {
       refreshSessions(agentId, { source: 'chat' });
     } else {
       loadSessions(agentId, { source: 'chat' });
     }
   }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const createPortalSession = useCallback(async (title: string, onCreated?: (id: string) => void) => {
+    if (!mountedRef.current || creatingSessionRef.current) return null;
+    creatingSessionRef.current = true;
+    setCreatingSession(true);
+    try {
+      const id = await createSession(title, agentId);
+      if (!id || !mountedRef.current) return null;
+      onCreated?.(id);
+      navigate(`/portal/agents/${agentId}/chat/${id}`, { replace: true });
+      return id;
+    } finally {
+      creatingSessionRef.current = false;
+      setCreatingSession(false);
+    }
+  }, [agentId, createSession, navigate]);
+
   const handleSend = useCallback(
     async (content: string, attachments: ChatAttachment[] = [], _files?: unknown, browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => {
+      if (!mountedRef.current || !agent || creatingSessionRef.current) return false;
       let sessionId = browser?.sessionId || activeSessionId;
 
       if (!sessionId) {
         const title = content.slice(0, 100) || (attachments.length > 0 ? '文件消息' : '新对话');
-        sessionId = await createSession(title, agentId);
-        if (sessionId) {
-          onSessionCreated?.(sessionId);
-          navigate(`/portal/agents/${agentId}/chat/${sessionId}`, { replace: true });
-        }
+        sessionId = await createPortalSession(title, onSessionCreated);
       } else if (content.trim()) {
         const session = sessions.find((s) => s.id === sessionId);
         if (session && (!session.title || session.title === '新对话' || session.title === 'New Chat')) {
@@ -107,7 +131,7 @@ export default function PortalChatPage() {
 
       if (!sessionId) {
         message.error('无法创建会话');
-        return;
+        return false;
       }
 
 
@@ -127,7 +151,7 @@ export default function PortalChatPage() {
       });
       return true;
     },
-    [activeSessionId, sessions, agentId, navigate, createSession, renameSession, addMessage, message, sendTurn],
+    [activeSessionId, sessions, agent, agentId, createPortalSession, renameSession, addMessage, message, sendTurn],
   );
 
   handleSendRef.current = handleSend;
@@ -138,16 +162,16 @@ export default function PortalChatPage() {
   }, [activeSessionId, clearQueue]);
 
   const handleNewChat = async () => {
-    if (creatingSession) return;
-    setCreatingSession(true);
     try {
-      const newId = await createSession('新对话', agentId);
-      if (newId) {
-        navigate(`/portal/agents/${agentId}/chat/${newId}`, { replace: true });
-      }
-    } finally {
-      setCreatingSession(false);
+      await createPortalSession('新对话');
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '创建会话失败，请重试');
     }
+  };
+
+  const handleSwitchAgent = (id: string) => {
+    if (creatingSessionRef.current) return;
+    navigate(`/portal/agents/${id}/chat`);
   };
 
   const handleEditResend = useCallback((content: string) => {
@@ -167,6 +191,8 @@ export default function PortalChatPage() {
   };
 
   const currentMessages = activeSessionId ? messages[activeSessionId] || [] : [];
+  const conversationTitle = sessions.find(s => s.id === activeSessionId)?.title || agent?.description;
+  const agentIcon = agent?.icon || 'robot';
 
   return (
     <div ref={chatRef} className="portal-chat flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -183,54 +209,51 @@ export default function PortalChatPage() {
           <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/portal')}>智能体列表</Button>
           {navigation}
         </div>
-        {agentId && <SessionSidebar agentId={agentId} portal embeddedOpen={isMobile && menuOpen} onSelect={() => setMenuOpen(false)} />}
+        <SessionSidebar agentId={agentId} portal embeddedOpen={isMobile && menuOpen} onSelect={() => setMenuOpen(false)} />
       </Drawer>
-      {/* Agent header */}
-      {agentLoading && (
-        <div className="portal-chat-header">
-          <Skeleton.Input active size="small" style={{ width: 180 }} />
+      <div className="portal-chat-header">
+        <Button
+          type="text"
+          size="small"
+          icon={isMobile ? <MenuOutlined /> : <ArrowLeftOutlined />}
+          onClick={() => {
+            if (isMobile) setMenuOpen(true);
+            else navigate('/portal');
+          }}
+          className="portal-menu-button !px-1.5 text-muted-foreground"
+          aria-label={isMobile ? '打开导航与对话历史' : '返回智能体列表'}
+          aria-expanded={isMobile ? menuOpen : undefined}
+        />
+        <span className="portal-agent-icon">{isMobile && agentIcon === 'robot' ? <BrandLogo className="h-10 w-10" /> : getAgentIcon(agentIcon)}</span>
+        <div className="min-w-0 flex-1">
+          <div className="portal-agent-heading flex items-center gap-2">
+            {agentLoading ? <Skeleton.Input active size="small" style={{ width: 120, maxWidth: '100%' }} /> : (
+              <h2 className="min-w-0">
+                <PortalAgentSwitcher agentId={agentId} agentName={agent?.name} disabled={creatingSession} onSelect={handleSwitchAgent} />
+              </h2>
+            )}
+            {!isMobile && <span className="portal-agent-badge">智能体</span>}
+          </div>
+          <p className="portal-conversation-title" title={conversationTitle || undefined}>
+            {isMobile ? '智能体' : conversationTitle || '开启一段新的对话'}
+          </p>
         </div>
-      )}
-      {!agentLoading && agent && (
-        <div className="portal-chat-header">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <Button
             type="text"
-            size="small"
-            icon={isMobile ? <MenuOutlined /> : <ArrowLeftOutlined />}
-            onClick={() => {
-              if (isMobile) setMenuOpen(true);
-              else navigate('/portal');
-            }}
-            className="portal-menu-button !px-1.5 text-muted-foreground"
-            aria-label={isMobile ? '打开导航与对话历史' : '返回智能体列表'}
-            aria-expanded={isMobile ? menuOpen : undefined}
-          />
-          <span className="portal-agent-icon">{isMobile && (!agent.icon || agent.icon === 'robot') ? <BrandLogo className="h-10 w-10" /> : getAgentIcon(agent.icon)}</span>
-          <div className="min-w-0 flex-1">
-            <div className="portal-agent-heading flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold">{agent.name}</h2>
-              {!isMobile && <span className="portal-agent-badge">智能体</span>}
-            </div>
-            <p className="portal-conversation-title" title={sessions.find(s => s.id === activeSessionId)?.title || agent.description || undefined}>
-              {isMobile ? '智能体' : sessions.find(s => s.id === activeSessionId)?.title || agent.description || '开启一段新的对话'}
-            </p>
-          </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-              <Button
-                type="text"
-                className="portal-new-chat"
-                icon={<PlusOutlined />}
-                onClick={handleNewChat}
-                loading={creatingSession}
-                aria-label="新对话"
-              >{!isMobile && <span>新对话</span>}</Button>
-          </div>
+            className="portal-new-chat"
+            icon={<PlusOutlined />}
+            onClick={handleNewChat}
+            loading={creatingSession}
+            disabled={!agent}
+            aria-label="新对话"
+          >{!isMobile && <span>新对话</span>}</Button>
         </div>
-      )}
+      </div>
 
       {/* Main content: session sidebar + chat area */}
       <div className="flex min-h-0 flex-1 overflow-hidden relative">
-        {agentId && !isMobile && <SessionSidebar agentId={agentId} portal />}
+        {!isMobile && <SessionSidebar agentId={agentId} portal />}
 
         <ChatWindow
           loading={messagesLoading || agentLoading}
@@ -246,12 +269,8 @@ export default function PortalChatPage() {
           input={{
             draftScope: `portal-agent:${agentId}`,
             browserAvailable: agent?.local_browser_enabled,
-            onEnsureSession: async () => {
-              if (activeSessionId) return activeSessionId;
-              const id = await createSession("新对话", agentId);
-              if (id) navigate(`/portal/agents/${agentId}/chat/${id}`, { replace: true });
-              return id;
-            },
+            disabled: !agent,
+            onEnsureSession: async () => activeSessionId ?? createPortalSession('新对话'),
             portal: true, onSend: handleSend, onStop: interrupt, isStreaming: streaming.isStreaming, sessionId: activeSessionId, starterPrompts: agent?.starter_prompts ?? undefined, onStarterPromptClick: handleStarterPrompt,
             queue, onQueue: enqueue, onQueueSendNow: sendQueuedNow, onQueueRemove: removeQueued,
           }}

@@ -41,6 +41,31 @@
   line-height: 18px;
 }
 
+.portal-agent-switcher {
+  display: flex;
+  max-width: 100%;
+  min-height: 24px;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 0 4px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.portal-agent-switcher:not(:disabled):hover,
+.portal-agent-switcher[aria-expanded='true'] { color: hsl(var(--primary)); }
+.portal-agent-switcher:disabled { opacity: 0.6; }
+
+.portal-agent-switcher-menu .ant-dropdown-menu {
+  width: min(252px, calc(100vw - 32px));
+  max-height: min(320px, 60dvh);
+  overflow-y: auto;
+}
+
+.portal-agent-switcher-menu .ant-dropdown-menu-title-content { min-width: 0; }
+
 .portal-conversation-title {
   overflow: hidden;
   margin-top: 4px;
@@ -321,7 +346,7 @@
   }
   .portal-chat .portal-menu-button { width: 44px; height: 44px; flex-shrink: 0; font-size: 21px; }
   .portal-agent-icon { width: 40px; height: 40px; border-radius: 11px; overflow: hidden; }
-  .portal-agent-heading h2 { font-size: 17px; line-height: 24px; }
+  .portal-agent-switcher { min-height: 28px; font-size: 17px; line-height: 24px; }
   .portal-conversation-title { margin-top: 0; font-size: 13px; line-height: 20px; }
   .portal-chat .portal-new-chat {
     width: 44px;

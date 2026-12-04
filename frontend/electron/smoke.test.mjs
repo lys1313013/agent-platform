@@ -113,6 +113,7 @@ test('the installed shell supports same-origin login, navigation, and chat compl
   const claims = { sub: 'desktop-user', role: 'user', exp: Math.floor(Date.now() / 1000) + 600 };
   const token = 'fixture.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture';
   const agent = { id: 'fixture', name: '桌面测试智能体' };
+  const alternateAgent = { id: 'alternate', name: '写作智能体', icon: 'pen' };
   const chatSession = { id: 'chat-fixture', agent_id: agent.id, title: '桌面对话' };
   const messages = [];
   const chatUrl = `${backendOrigin}/portal/agents/${agent.id}/chat/${chatSession.id}`;
@@ -134,10 +135,14 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     }
     if (req.url === '/api/portal/agents') {
       portalHeaders = req.headers;
-      return res.end(JSON.stringify([agent]));
+      return res.end(JSON.stringify([agent, alternateAgent]));
     }
     if (req.url === `/api/portal/agents/${agent.id}`) return res.end(JSON.stringify(agent));
-    if (req.url.startsWith('/api/sessions?')) return res.end(JSON.stringify([chatSession]));
+    if (req.url === `/api/portal/agents/${alternateAgent.id}`) return res.end(JSON.stringify(alternateAgent));
+    if (req.url.startsWith('/api/sessions?')) {
+      const listedAgent = new URL(req.url, backendOrigin).searchParams.get('agent_id');
+      return res.end(JSON.stringify(listedAgent === agent.id ? [chatSession] : []));
+    }
     if (req.url.startsWith(`/api/sessions/${chatSession.id}?`)) {
       return res.end(JSON.stringify({ ...chatSession, messages, has_more_messages: false }));
     }
@@ -200,6 +205,30 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     const window = await app.browserWindow(page);
     await page.goto(chatUrl);
     await window.evaluate(window => window.focus());
+
+    const composer = page.getByPlaceholder('输入你的问题，或分享一个想法…');
+    const switcher = (item) => page.getByRole('button', { name: `切换智能体：${item.name}` });
+    await composer.fill('留在原对话的草稿');
+    await switcher(agent).click();
+    await page.getByRole('menuitem', { name: alternateAgent.name }).click();
+    await page.waitForURL(`${backendOrigin}/portal/agents/${alternateAgent.id}/chat`);
+    await page.getByText(`欢迎使用 ${alternateAgent.name}`, { exact: true }).waitFor();
+    assert.equal(await composer.inputValue(), '');
+    assert.equal(await page.getByText(chatSession.title, { exact: true }).count(), 0);
+
+    const originalViewport = await page.evaluate(() => ({ width: globalThis.innerWidth, height: globalThis.innerHeight }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: '打开导航与对话历史' }).waitFor();
+    await switcher(alternateAgent).press('Enter');
+    await page.getByRole('menuitem', { name: agent.name }).click();
+    await page.waitForURL(`${backendOrigin}/portal/agents/${agent.id}/chat`);
+    await switcher(agent).waitFor();
+    await page.setViewportSize(originalViewport);
+    await page.goBack();
+    await page.goBack();
+    await page.waitForURL(chatUrl);
+    await switcher(agent).waitFor();
+    assert.equal(await composer.inputValue(), '留在原对话的草稿');
 
     async function send(message) {
       completeTurn = undefined;
