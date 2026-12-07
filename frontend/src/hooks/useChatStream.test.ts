@@ -111,6 +111,54 @@ describe('background chat subscriptions', () => {
     expect(result.error).toContain('未发现已受理');
   });
 
+  it('clears a temporary status failure when an idle chat is reachable again', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(chatApi.latestRun).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(null);
+      await act(async () => useChatStore.setState({ activeSessionId: 'idle' }));
+      expect(result.error).toContain('正在重试');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(result.error).toBeNull();
+      expect(result.streaming.isStreaming).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resubscribes to an accepted run and recovers its final state after a second disconnect', async () => {
+    expect(result.run?.id).toBe(info.id);
+    vi.mocked(chatApi.latestRun).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => consume({ type: 'transport_error' }));
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.error).toContain('正在重试');
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(chatApi.watchRun).toHaveBeenCalledTimes(2);
+    expect(result.run?.id).toBe(info.id);
+    expect(result.error).toBeNull();
+    vi.mocked(chatApi.latestRun).mockResolvedValue({ ...info, status: 'stopped' });
+    await act(async () => consume({ type: 'transport_error' }));
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.run?.status).toBe('stopped');
+    expect(result.streaming.isStreaming).toBe(false);
+    expect(result.error).toBeNull();
+  });
+
+  it('keeps the business error through recovery and clears it on chat switch', async () => {
+    vi.mocked(chatApi.latestRun).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ ...info, status: 'failed' });
+    await act(async () => {
+      consume({ type: 'error', message: '任务执行失败' });
+      consume({ type: 'transport_error' });
+    });
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.error).toBe('任务执行失败');
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.error).toBe('任务执行失败');
+    vi.mocked(chatApi.latestRun).mockResolvedValue(null);
+    await act(async () => useChatStore.setState({ activeSessionId: 'new-chat' }));
+    expect(result.error).toBeNull();
+  });
+
   it('applies a successful slash deletion locally without repeating it', async () => {
     useChatStore.setState({ sessions: [{ id: 'removed' } as import('@/lib/types').Session] });
     await act(async () => consume({ type: 'command_result', data: { deleted_session_id: 'removed' } }));

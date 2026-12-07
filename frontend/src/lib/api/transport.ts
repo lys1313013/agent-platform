@@ -6,7 +6,7 @@ import type { TokenPair } from '../types';
 export const API_BASE = '/api';
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string) {
     super(message);
     this.name = 'ApiError';
   }
@@ -106,14 +106,21 @@ function detailMessage(detail: unknown): string | undefined {
 
 async function responseError(response: Response, generation: number): Promise<ApiError> {
   let message = response.statusText || `HTTP ${response.status}`;
+  let code: string | undefined;
   try {
     const body: unknown = await response.json();
     message = detailMessage(body) || message;
+    if (body && typeof body === 'object' && 'detail' in body) {
+      const detail = body.detail;
+      if (detail && typeof detail === 'object' && 'code' in detail && typeof detail.code === 'string') {
+        code = detail.code;
+      }
+    }
   } catch {
     // Non-JSON bodies are common for proxy errors; identity errors still escape below.
   }
   assertAuthGeneration(generation);
-  return new ApiError(response.status, message);
+  return new ApiError(response.status, message, code);
 }
 
 export interface RequestPolicy {

@@ -1,7 +1,8 @@
 import { errorMessage } from '@/lib/errors';
 import { useChatDraft } from '@/hooks/useChatDraft';
 import LocalBrowserControl from './LocalBrowserControl';
-import { localBrowserApi, type BrowserSelection, type BrowserAuthorization } from '@/lib/api/localBrowser';
+import { localBrowserApi, type BrowserSelection } from '@/lib/api/localBrowser';
+import type { BrowserAuthorization } from '@/lib/api/cloudBrowser';
 import { useAuthStore } from '@/stores/authStore';
 import { useState, useRef, useEffect, useMemo, type ReactNode, type FormEvent, type KeyboardEvent, type DragEvent, type ClipboardEvent } from 'react';
 import { ArrowUpOutlined, StopOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, FileTextOutlined, FolderOutlined, ThunderboltOutlined, EditOutlined } from '@ant-design/icons';
@@ -30,6 +31,8 @@ interface StarterPrompt {
 export interface ChatInputProps {
   draftScope?: string;
   browserAvailable?: boolean;
+  cloudBrowser?: Extract<BrowserAuthorization, { cloudSessionId: string }>;
+  cloudBrowserActive?: boolean;
   onSend: (text: string, attachments: ChatAttachment[], fileAttachments?: FileAttachmentRef[], browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => void | boolean | Promise<void | boolean>;
   onStop?: () => void;
   disabled?: boolean;
@@ -65,12 +68,14 @@ function formatSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-export default function ChatInput({ draftScope, browserAvailable, onSend, onStop, disabled, isStreaming, sessionId, onEnsureSession, starterPrompts, onStarterPromptClick, queue, onQueue, onQueueSendNow, onQueueRemove, simple, portal, fixedWorkspace, mentions, context, sendDisabled, stopping, attachmentLimits }: ChatInputProps) {
+export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, cloudBrowserActive, onSend, onStop, disabled, isStreaming, sessionId, onEnsureSession, starterPrompts, onStarterPromptClick, queue, onQueue, onQueueSendNow, onQueueRemove, simple, portal, fixedWorkspace, mentions, context, sendDisabled, stopping, attachmentLimits }: ChatInputProps) {
   const [browserSelection, setBrowserSelection] = useState<BrowserSelection | null>(null);
   const tenantId = useAuthStore(s => s.tenantId);
   const username = useAuthStore(s => s.username);
   const [browserRevision, setBrowserRevision] = useState(0);
-  useEffect(() => { setBrowserSelection(null); }, [sessionId, tenantId, username]);
+  useEffect(() => {
+    setBrowserSelection(null);
+  }, [sessionId, tenantId, username]);
   const draft = useChatDraft(sessionId, draftScope ?? (simple ? 'pet' : portal ? 'portal' : 'chat'));
   const { text: localInput, setText: setLocalInput, images: pending, setImages: setPending, files: pendingFiles, setFiles: setPendingFiles } = draft;
   const ensureSession = async () => {
@@ -279,11 +284,11 @@ export default function ChatInput({ draftScope, browserAvailable, onSend, onStop
     const fileAttachments = pendingFiles.filter((p) => p.status === 'done' && p.fileRef).map((p) => p.fileRef!);
     if (!text && attachments.length === 0 && fileAttachments.length === 0) return;
 
-    if (browserSelection && isStreaming && !text.startsWith("/")) {
+    const isCommand = commandsEnabled && text.startsWith('/');
+    if ((browserSelection || cloudBrowser) && isStreaming && !isCommand) {
       message.warning("浏览器授权只用于当前一轮普通消息，请等待任务完成");
       return;
     }
-    const isCommand = commandsEnabled && text.startsWith('/');
     if (isStreaming && !onQueue && !isCommand) return;
 
     // Commands bypass the queue so control commands (e.g. /stop) apply
@@ -310,7 +315,9 @@ export default function ChatInput({ draftScope, browserAvailable, onSend, onStop
     setSending(true);
     try {
       let browser: BrowserAuthorization | undefined;
-      if (browserSelection && !isCommand) {
+      if (cloudBrowser && !isCommand) {
+        browser = cloudBrowser;
+      } else if (browserSelection && !isCommand) {
         const id = sessionId || await ensureSession();
         if (!id) throw new Error("请先创建智能体会话");
         const grant = await localBrowserApi.grant(id, browserSelection);
@@ -475,7 +482,7 @@ export default function ChatInput({ draftScope, browserAvailable, onSend, onStop
       onDragLeave={simple ? undefined : handleDragLeave}
       onDrop={simple ? undefined : handleDrop}
     >
-      {browserAvailable && <LocalBrowserControl key={`${username}:${tenantId}:${sessionId}:${browserRevision}`} sessionId={sessionId} streaming={isStreaming} available={browserAvailable} onChange={setBrowserSelection} />}
+      {browserAvailable && <div hidden={!!cloudBrowser || cloudBrowserActive}><LocalBrowserControl key={`${username}:${tenantId}:${sessionId}:${browserRevision}`} sessionId={sessionId} streaming={isStreaming} available={browserAvailable} onChange={setBrowserSelection} /></div>}
       {context && <div className="mx-auto mb-2 max-w-3xl">{context}</div>}
       {/* Starter prompts */}
       {!simple && starterPrompts && starterPrompts.length > 0 && (
@@ -483,8 +490,8 @@ export default function ChatInput({ draftScope, browserAvailable, onSend, onStop
           {starterPrompts.map((hint) => (
             <button
               key={hint.label}
-              onClick={() => onStarterPromptClick?.(hint.label)}
-              disabled={disabled}
+              onClick={() => cloudBrowser ? setInput(hint.label) : onStarterPromptClick?.(hint.label)}
+              disabled={disabled || sendDisabled}
               className="flex items-center gap-1.5 rounded-full border border-primary/15 bg-primary/5 px-3.5 py-1.5 text-xs text-primary transition hover:border-primary/25 hover:bg-primary/10 cursor-pointer active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <span>{hint.icon}</span>
@@ -638,14 +645,14 @@ export default function ChatInput({ draftScope, browserAvailable, onSend, onStop
                   </button>
                 </Tooltip>
               )}
-              <Tooltip title="中断当前回复，立即发送">
+              {!cloudBrowserActive && <Tooltip title="中断当前回复，立即发送">
                 <button
                   onClick={() => onQueueSendNow?.(q.id)}
                   className="flex-shrink-0 flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-all group-hover:opacity-100 hover:bg-primary/10 hover:text-primary"
                 >
                   <ThunderboltOutlined className="text-xs" />
                 </button>
-              </Tooltip>
+              </Tooltip>}
               <Tooltip title="移出队列">
                 <button
                   onClick={() => onQueueRemove?.(q.id)}

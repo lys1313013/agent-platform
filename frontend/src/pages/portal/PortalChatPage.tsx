@@ -1,9 +1,11 @@
-import type { BrowserAuthorization } from '@/lib/api/localBrowser';
+import CloudBrowserToggle from '@/components/chat/CloudBrowserToggle';
+import { browserAuthorizationFields, type BrowserAuthorization } from '@/lib/api/cloudBrowser';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useOutletContext } from 'react-router-dom';
 import { useChatStore } from '@/stores/chatStore';
 import { portalApi } from '@/lib/api';
 import { useMessageQueue } from '@/hooks/useMessageQueue';
+import { captureChatDraftPromotion } from '@/hooks/useChatDraft';
 import { useChatStream } from '@/hooks/useChatStream';
 import ChatRunNotice from '@/components/chat/ChatRunNotice';
 import ChatWindow from '@/components/chat/ChatWindow';
@@ -45,9 +47,13 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
-  const { run, stopping, resume, streaming, error, setError, sendTurn, interrupt } =
+  const draftScope = `portal-agent:${agentId}`;
+
+  const { run, stopping, resume, streaming, error, setError, sendTurn, interrupt, cloudBrowser } =
     useChatStream({
       sessionId: activeSessionId,
+      cloudBrowser: true,
+      onEnsureBrowserChat: () => createPortalSession('新对话', captureChatDraftPromotion(draftScope)),
       desktopChatRoute: `/portal/agents/${agentId}/chat`,
       onDone: (_sid, { flush }) => {
         refreshSessions(agentId);
@@ -136,7 +142,7 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
 
 
       const accepted = await sendTurn({
-        session_id: sessionId, browser_grant_id: browser?.grantId,
+        session_id: sessionId, ...browserAuthorizationFields(browser),
         agent_id: agentId,
         message: content,
         attachments: attachments.length > 0 ? attachments : null,
@@ -174,12 +180,12 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
     navigate(`/portal/agents/${id}/chat`);
   };
 
-  const handleEditResend = useCallback((content: string) => {
+  const handleEditResend = useCallback((content: string, browser?: BrowserAuthorization) => {
     if (streaming.isStreaming) {
       enqueue(content, []);
       return;
     }
-    handleSend(content);
+    void handleSend(content, [], [], browser);
   }, [streaming.isStreaming, enqueue, handleSend]);
 
   const handleStarterPrompt = (prompt: string) => {
@@ -190,6 +196,7 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
     handleSend(prompt);
   };
 
+  const cloudBrowserAvailable = !!agent?.cloud_browser_enabled;
   const currentMessages = activeSessionId ? messages[activeSessionId] || [] : [];
   const conversationTitle = sessions.find(s => s.id === activeSessionId)?.title || agent?.description;
   const agentIcon = agent?.icon || 'robot';
@@ -248,14 +255,17 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
             disabled={!agent}
             aria-label="新对话"
           >{!isMobile && <span>新对话</span>}</Button>
+          {(cloudBrowserAvailable || cloudBrowser.session) && <CloudBrowserToggle open={cloudBrowser.open} onToggle={cloudBrowser.toggle} className="shrink-0" />}
         </div>
       </div>
 
       {/* Main content: session sidebar + chat area */}
-      <div className="flex min-h-0 flex-1 overflow-hidden relative">
+      <div className="relative flex min-h-0 flex-1 overflow-clip">
         {!isMobile && <SessionSidebar agentId={agentId} portal />}
 
         <ChatWindow
+          cloudBrowser={cloudBrowser}
+          cloudBrowserAvailable={cloudBrowserAvailable}
           loading={messagesLoading || agentLoading}
           messages={{ messages: currentMessages, streaming, streamingMessageId: streaming.isStreaming ? run?.assistant_message_id : undefined, conversationId: activeSessionId, agent, onEditResend: handleEditResend }}
           status={<>
@@ -267,7 +277,7 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
             )}
           </>}
           input={{
-            draftScope: `portal-agent:${agentId}`,
+            draftScope,
             browserAvailable: agent?.local_browser_enabled,
             disabled: !agent,
             onEnsureSession: async () => activeSessionId ?? createPortalSession('新对话'),

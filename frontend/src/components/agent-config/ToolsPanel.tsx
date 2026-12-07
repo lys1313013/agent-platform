@@ -19,6 +19,7 @@ const TOOL_CATEGORY_LABELS: Record<string, string> = {
   automation: '自动化',
   ui_automation: '页面自动化',
   local_browser: '本地浏览器',
+  cloud_browser: '云端浏览器',
   other: '其他',
 };
 
@@ -33,6 +34,7 @@ const TOOL_CATEGORY_ORDER = [
   'automation',
   'ui_automation',
   'local_browser',
+  'cloud_browser',
   'remote',
   'other',
 ];

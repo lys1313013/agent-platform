@@ -1,0 +1,33 @@
+/* noVNC sets an inline auto margin. Keep its own scaling and center only horizontally. */
+.cloud-browser-screen-target > div > canvas {
+  margin-block: 0 auto !important;
+}
+
+/* Let the browser draw its local pointer without targeting noVNC's canvas. */
+.cloud-browser-screen-target[data-view-only] {
+  cursor: default;
+}
+
+.cloud-browser-screen-target[data-view-only] > div > canvas {
+  pointer-events: none;
+}
+
+.cloud-browser-touch-keyboard {
+  display: none;
+}
+
+@media (any-pointer: coarse) {
+  .cloud-browser-touch-keyboard {
+    position: absolute;
+    inset-inline-end: 8px;
+    inset-block-end: 8px;
+    display: block;
+  }
+
+  .cloud-browser-touch-keyboard .cloud-browser-touch-keyboard-button {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    font-size: 22px;
+  }
+}

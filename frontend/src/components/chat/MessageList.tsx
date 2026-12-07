@@ -152,9 +152,10 @@ export default function MessageList<T extends Message>({ messages: savedMessages
 
   return (
     // data-ui-exclude：text_delta 每 token 改 DOM，快照引擎 MutationObserver 排除本区域（docs/22 §2.2a 规则 8）
+    // Keep positioned message decorations inside the scroll area when long histories extend past the viewport.
     <div
       ref={scrollRef}
-      className="chat-message-scroll min-h-0 flex-1 overflow-y-auto"
+      className="chat-message-scroll relative min-h-0 flex-1 overflow-y-auto"
       onScroll={() => {
         const el = scrollRef.current;
         if (el) followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;

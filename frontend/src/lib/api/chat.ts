@@ -66,7 +66,7 @@ export interface ChatRunInfo {
   id: string;
   session_id: string;
   assistant_message_id: string;
-  status: 'running' | 'completed' | 'interrupted' | 'failed' | 'stopped';
+  status: 'running' | 'completed' | 'interrupted' | 'failed' | 'stopped' | 'browser_handoff';
   last_sequence: number;
   stop_requested: boolean;
   can_resume: boolean;

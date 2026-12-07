@@ -1,0 +1,156 @@
+.chat-window-with-browser {
+  --chat-browser-divider-width: 1px;
+  display: flex;
+  flex-direction: row;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.cloud-browser-panel {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  min-height: 0;
+  width: clamp(
+    min(20rem, 42%),
+    var(--chat-browser-width, min(49%, 56rem)),
+    calc(100% - min(21rem, 40%) - var(--chat-browser-divider-width))
+  );
+  flex: 0 0 auto;
+  background: hsl(var(--background));
+}
+
+.chat-browser-resize-handle {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 13px;
+  margin-inline: -6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.chat-browser-resize-handle:focus {
+  outline: none;
+}
+
+.chat-browser-resize-handle::before {
+  position: absolute;
+  inset: 0 auto 0 calc(50% - 0.5px);
+  width: 1px;
+  background: color-mix(in srgb, hsl(var(--muted-foreground)) 40%, hsl(var(--border)));
+  content: '';
+}
+
+.chat-browser-resize-handle:hover::before,
+.chat-browser-resize-handle:focus-visible::before,
+.chat-browser-resize-handle[data-dragging]::before {
+  background: hsl(var(--muted-foreground));
+}
+
+.chat-window-with-browser:has(.chat-browser-resize-handle[data-dragging]) {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.chat-browser-resize-handle[hidden],
+.cloud-browser-panel[hidden] {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .chat-window-with-browser {
+    flex-direction: column;
+  }
+
+  .chat-browser-resize-handle {
+    display: none;
+  }
+
+  .cloud-browser-panel {
+    order: -1;
+    width: auto;
+    min-width: 0;
+    height: min(48%, 30rem);
+    min-height: min(11rem, 44%);
+    border-bottom: 1px solid hsl(var(--border));
+    overflow: auto;
+  }
+
+  .cloud-browser-screen {
+    min-height: 8rem;
+  }
+
+}
+
+.cloud-browser-toolbar {
+  display: flex;
+  flex: 0 0 46px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0 0.5rem 0 0.75rem;
+  border-bottom: 1px solid hsl(var(--border));
+  color: hsl(var(--foreground));
+}
+
+.cloud-browser-toolbar-caption {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.cloud-browser-toolbar-title {
+  flex: none;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cloud-browser-toolbar-status {
+  overflow: hidden;
+  min-width: 0;
+  font-size: 0.75rem;
+  color: hsl(var(--muted-foreground));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-browser-toolbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.cloud-browser-toolbar-actions button {
+  min-width: 30px;
+  min-height: 30px;
+}
+
+.cloud-browser-menu-details {
+  max-width: min(17rem, 70vw);
+  color: hsl(var(--foreground));
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.cloud-browser-error {
+  margin: 0.375rem 0.5rem;
+}
+
+@container (max-width: 360px) {
+  .cloud-browser-toolbar-caption {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+    line-height: 1.2;
+  }
+
+  .cloud-browser-toolbar-status {
+    max-width: 100%;
+  }
+}

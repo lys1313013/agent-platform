@@ -1,10 +1,12 @@
-import type { BrowserAuthorization } from '@/lib/api/localBrowser';
+import CloudBrowserToggle from '@/components/chat/CloudBrowserToggle';
+import { browserAuthorizationFields, type BrowserAuthorization } from '@/lib/api/cloudBrowser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useChatStore } from '@/stores/chatStore';
 import { usePetStore } from '@/stores/petStore';
 import { sessionsApi } from '@/lib/api';
 import { useMessageQueue } from '@/hooks/useMessageQueue';
+import { captureChatDraftPromotion } from '@/hooks/useChatDraft';
 import { useChatStream } from '@/hooks/useChatStream';
 import { handleUiActionEvent } from '@/hooks/useUiActionEvents';
 import { buildPageContext } from '@/lib/uiActions/registry';
@@ -33,8 +35,12 @@ export default function AgentChatPage() {
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
-  const { run, stopping, resume, streaming, error, setError, abortRef, turnSessionIdRef, beginTurn, sendTurn, interrupt } =
+  const draftScope = `agent:${agentId}`;
+
+  const { run, stopping, resume, streaming, error, setError, abortRef, turnSessionIdRef, beginTurn, sendTurn, interrupt, cloudBrowser } =
     useChatStream({
+      cloudBrowser: true,
+      onEnsureBrowserChat: () => handleEnsureSession(captureChatDraftPromotion(draftScope)),
       desktopChatRoute: agentId ? `/agents/${agentId}/chat` : undefined,
       onEvent: (event) => {
         // ui_* 页内操作事件统一进全局 store（runner 在 AppLayout 执行）
@@ -155,12 +161,12 @@ export default function AgentChatPage() {
       usePetStore.getState().startTask(sessionId, content || '文件任务', agentId);
 
       const accepted = await sendTurn({
-        session_id: sessionId, browser_grant_id: browser?.grantId,
+        session_id: sessionId, ...browserAuthorizationFields(browser),
         agent_id: agentId,
         message: content,
         attachments: attachments.length > 0 ? attachments : null,
         file_attachments: fileAttachments && fileAttachments.length > 0 ? fileAttachments : null,
-        page_context: buildPageContext(),
+        page_context: browser && 'cloudSessionId' in browser ? undefined : buildPageContext(),
       });
       if (!accepted) return false;
       addMessage(sessionId, {
@@ -215,18 +221,22 @@ export default function AgentChatPage() {
     });
   };
 
-  const handleEnsureSession = useCallback(async (): Promise<string | null> => {
+  const handleEnsureSession = useCallback(async (onCreated?: (id: string) => void): Promise<string | null> => {
     if (activeSessionId) return activeSessionId;
     const newId = await createSession('新对话', agentId);
+    if (newId) {
+      onCreated?.(newId);
+      navigate(`/agents/${agentId}/chat/${newId}`, { replace: true });
+    }
     return newId || null;
-  }, [activeSessionId, createSession, agentId]);
+  }, [activeSessionId, createSession, agentId, navigate]);
 
-  const handleEditResend = useCallback((content: string) => {
+  const handleEditResend = useCallback((content: string, browser?: BrowserAuthorization) => {
     if (streaming.isStreaming) {
       enqueue(content, []);
       return;
     }
-    handleSend(content);
+    void handleSend(content, [], [], browser);
   }, [streaming.isStreaming, enqueue, handleSend]);
 
   const handleStarterPrompt = (prompt: string) => {
@@ -260,6 +270,8 @@ export default function AgentChatPage() {
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
   );
+
+  const cloudBrowserAvailable = !!agent?.cloud_browser_enabled;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -303,11 +315,12 @@ export default function AgentChatPage() {
               aria-label="新对话"
             />
           </Tooltip>
+          {(cloudBrowserAvailable || cloudBrowser.session) && <CloudBrowserToggle open={cloudBrowser.open} onToggle={cloudBrowser.toggle} className="shrink-0" />}
         </div>
       )}
 
       {/* Main content: sidebar + chat area */}
-      <div className="flex min-h-0 flex-1 overflow-hidden relative">
+      <div className="relative flex min-h-0 flex-1 overflow-clip">
         {/* Config sidebar (history for all, admin config for admins) */}
         {agentId && (
           <AgentConfigSidebar agentId={agentId} onAgentUpdated={() => loadAgent(true)} />
@@ -315,6 +328,8 @@ export default function AgentChatPage() {
 
         {/* Chat area */}
         <ChatWindow
+          cloudBrowser={cloudBrowser}
+          cloudBrowserAvailable={cloudBrowserAvailable}
           loading={messagesLoading || agentLoading}
           messages={{ messages: currentMessages, streaming, streamingMessageId: streaming.isStreaming ? run?.assistant_message_id : undefined, conversationId: activeSessionId, agent, onNewChat: handleNewChat, onEditResend: handleEditResend }}
           status={<>
@@ -352,7 +367,7 @@ export default function AgentChatPage() {
             )}
           </>}
           input={{
-            draftScope: `agent:${agentId}`,
+            draftScope,
             browserAvailable: agent?.enabled_tools?.includes("local_browser_open") || activeSession?.browser_private,
             onSend: handleSend, onStop: handleStop, isStreaming: streaming.isStreaming, sessionId: activeSessionId, onEnsureSession: handleEnsureSession, starterPrompts: agent?.starter_prompts ?? undefined, onStarterPromptClick: handleStarterPrompt,
             queue, onQueue: enqueue, onQueueSendNow: sendQueuedNow, onQueueRemove: removeQueued,

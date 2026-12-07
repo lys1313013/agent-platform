@@ -80,6 +80,7 @@ export interface PageContext {
 
 export interface ChatRequest {
   browser_grant_id?: string;
+  cloud_browser_session_id?: string;
   session_id?: string | null;
   agent_id?: string | null;
   message: string;
@@ -541,6 +542,7 @@ export interface ChannelBinding {
 // ---- Agents ----
 
 export interface Agent {
+  cloud_browser_enabled?: boolean;
   id: string;
   name: string;
   description: string | null;
@@ -574,6 +576,7 @@ export interface Agent {
 
 /** 用户端门户的 agent 精简信息（GET /api/portal/agents，已脱敏） */
 export interface PortalAgent {
+  cloud_browser_enabled?: boolean;
   local_browser_enabled?: boolean;
   id: string;
   name: string;

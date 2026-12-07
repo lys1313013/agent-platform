@@ -33,13 +33,31 @@ const entryFor = (key: string) => {
 };
 onAuthSessionChange(() => { drafts.clear(); notify(); });
 
+const draftKey = (owner: string, scope: string, id?: string | null) => JSON.stringify([owner, scope, id ?? 'new']);
+
+function draftPromotion(owner: string, scope: string, entry: Entry) {
+  return (id: string) => {
+    if (identity() !== owner) return;
+    const key = draftKey(owner, scope);
+    if (drafts.get(key) !== entry) return;
+    drafts.set(draftKey(owner, scope, id), entry);
+    drafts.delete(key);
+    notify();
+  };
+}
+
+/** Preserve the new chat draft when a header action creates the chat. */
+export function captureChatDraftPromotion(scope: string) {
+  const owner = identity();
+  return draftPromotion(owner, scope, entryFor(draftKey(owner, scope)));
+}
+
 /** Memory-only drafts. Async setters retain their originating conversation. */
 export function useChatDraft(sessionId?: string | null, scope = 'chat') {
   useSyncExternalStore(onAuthSessionChange, getAuthGeneration);
   useAuthStore((state) => `${state.tenantId}:${state.username}`);
   const owner = identity();
-  const keyFor = (id?: string | null) => JSON.stringify([owner, scope, id ?? 'new']);
-  const key = keyFor(sessionId);
+  const key = draftKey(owner, scope, sessionId);
   const draft = useSyncExternalStore(subscribe, () => entryFor(key).value);
   const entry = entryFor(key);
   function set<K extends keyof Draft>(field: K, update: SetStateAction<Draft[K]>) {
@@ -48,6 +66,7 @@ export function useChatDraft(sessionId?: string | null, scope = 'chat') {
       ? (update as (old: Draft[K]) => Draft[K])(entry.value[field]) : update };
     notify();
   }
+  const promote = draftPromotion(owner, scope, entry);
   return {
     ...draft,
     getDraft: () => entry.value,
@@ -55,10 +74,7 @@ export function useChatDraft(sessionId?: string | null, scope = 'chat') {
     setImages: (value: SetStateAction<PendingAttachment[]>) => set('images', value),
     setFiles: (value: SetStateAction<PendingFile[]>) => set('files', value),
     promote: (id: string) => {
-      if (sessionId || identity() !== owner) return;
-      drafts.set(keyFor(id), entry);
-      if (drafts.get(key) === entry) drafts.delete(key);
-      notify();
+      if (!sessionId) promote(id);
     },
   };
 }

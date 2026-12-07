@@ -1,4 +1,4 @@
-import type { BrowserAuthorization } from '@/lib/api/localBrowser';
+import { browserAuthorizationFields, type BrowserAuthorization } from '@/lib/api/cloudBrowser';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Alert, Spin, App } from 'antd';
@@ -161,7 +161,7 @@ export default function PetChatPanel({ open, pet, sessionId, agentId, workspaceI
       const controller = chatApi.stream(
         {
           session_id: sessionId,
-          browser_grant_id: browser?.grantId,
+          ...browserAuthorizationFields(browser),
           agent_id: agentId ?? undefined,
           message: content,
           attachments: attachments.length > 0 ? attachments : null,

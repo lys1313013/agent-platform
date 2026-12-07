@@ -17,6 +17,7 @@
   "dependencies": {
     "@ant-design/icons": "^6.2.5",
     "@ant-design/plots": "^2.6.8",
+    "@novnc/novnc": "^1.7.0",
     "antd": "^6.4.3",
     "clsx": "^2.1.0",
     "dayjs": "^1.11.21",
@@ -36,6 +37,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^25.9.1",
+    "@types/novnc__novnc": "^1.7.0",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",

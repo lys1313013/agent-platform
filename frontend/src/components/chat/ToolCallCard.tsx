@@ -36,6 +36,14 @@ const LAYER_LABELS: Record<string, string> = {
 };
 
 const TOOL_LABELS: Record<string, string> = {
+  cloud_browser_open: '打开云端浏览器',
+  cloud_browser_navigate: '打开网页',
+  cloud_browser_observe: '读取页面',
+  cloud_browser_interact: '操作页面',
+  cloud_browser_screenshot: '查看页面截图',
+  cloud_browser_tabs: '查看浏览器标签页',
+  cloud_browser_request_help: '请求手动接管',
+  cloud_browser_close: '关闭浏览器任务',
   local_browser_open: '打开本地浏览器',
   local_browser_navigate: '打开网页',
   local_browser_observe: '读取页面',

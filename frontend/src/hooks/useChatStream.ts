@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCloudBrowserSession } from './useCloudBrowserSession';
+import { useAuthStore } from '@/stores/authStore';
 import { useChatStore } from '@/stores/chatStore';
 import { chatApi, type ChatRunInfo } from '@/lib/api';
 import type { ChatRequest, StreamingState } from '@/lib/types';
@@ -37,6 +39,8 @@ export type ChatStreamEvent = Record<string, unknown> & { type?: string };
 
 export interface UseChatStreamOptions {
   sessionId?: string | null;
+  cloudBrowser?: boolean;
+  onEnsureBrowserChat?: () => Promise<string | null>;
   /** Base route for opening a conversation from a desktop notification. */
   desktopChatRoute?: string;
   /**
@@ -67,7 +71,13 @@ export interface UseChatStreamOptions {
 export function useChatStream(options: UseChatStreamOptions = {}) {
   const [streaming, setStreaming] = useState<StreamingState>(IDLE_STREAMING);
   const [error, setError] = useState<string | null>(null);
-  const { desktopChatRoute } = options;
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  const { desktopChatRoute, cloudBrowser: cloudEnabled } = options;
+  const tenantId = useAuthStore((state) => state.tenantId);
+  const username = useAuthStore((state) => state.username);
+  const [browserRevision, setBrowserRevision] = useState(0);
+  const refreshBrowser = useCallback(() => setBrowserRevision((value) => value + 1), []);
+  const subscribedRunId = useRef<string>();
   const selectedSessionId = useChatStore((state) => state.activeSessionId);
   const activeSessionId = options.sessionId === undefined ? selectedSessionId : options.sessionId;
   const [run, setRun] = useState<ChatRunInfo | null>(null);
@@ -125,7 +135,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   const onErrorRef = useRef(options.onError);
   onErrorRef.current = options.onError;
 
-  const beginTurn = useCallback((sessionId: string, opts?: { flushOnDone?: boolean }) => {
+  const beginTurn = useCallback((sessionId: string, opts?: { flushOnDone?: boolean; recoveredRun?: ChatRunInfo }) => {
     // 同一页面开始新一轮前关闭旧传输，防止快速重连或切换会话留下并行 SSE。
     abortRef.current?.abort();
     abortRef.current = null;
@@ -134,14 +144,16 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     textFrameRef.current = null;
     pendingTextRef.current = '';
     reconnectNeededRef.current = false;
+    subscribedRunId.current = undefined;
     sequenceRef.current = 0;
     priorRunIdRef.current = opts?.flushOnDone === false ? undefined : runRef.current?.id;
-    runRef.current = null;
-    setRun(null);
+    runRef.current = opts?.recoveredRun ?? null;
+    setRun(runRef.current);
     turnSessionIdRef.current = sessionId;
     flushOnDoneRef.current = opts?.flushOnDone ?? true;
     gotCommandResultRef.current = false;
-    setError(null);
+    if (!opts?.recoveredRun) setError(null);
+    setRecoveryNotice(null);
     setStreaming({ ...IDLE_STREAMING, isStreaming: true });
     return (event: ChatStreamEvent) => {
       if (generation === generationRef.current) consumeRef.current(event);
@@ -153,7 +165,9 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   ), [desktopChatRoute]);
 
   const sendTurn = useCallback((req: ChatRequest & { session_id: string }) => {
-    const consume = beginTurn(req.session_id);
+    const priorRunId = runRef.current?.id;
+    const consume = beginTurn(req.session_id, { flushOnDone: !req.cloud_browser_session_id });
+    priorRunIdRef.current = priorRunId;
     const controller = chatApi.stream(req, consume, conversationPath(req.session_id));
     abortRef.current = controller;
     return controller.accepted;
@@ -165,10 +179,13 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     pendingTextRef.current = '';
     reconnectNeededRef.current = false;
     generationRef.current += 1;
+    subscribedRunId.current = undefined;
     abortRef.current?.abort();
     abortRef.current = null;
     runRef.current = null;
     setRun(null);
+    setStopping(false);
+    setRecoveryNotice(null);
     setStreaming(IDLE_STREAMING);
   }, []);
 
@@ -182,12 +199,14 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       // The POST may still be reserving the run when Stop is clicked.
       for (let attempt = 0; !task && attempt < 20; attempt += 1) {
         const observed = runRef.current ?? await chatApi.latestRun(sid);
+        if (generation !== generationRef.current) return false;
         // A previous completed turn can still be "latest" while the new POST
         // is reserving its task. Never mistake it for the turn being stopped.
         task = observed && (observed.status === 'running' || observed.id === runRef.current?.id)
           ? observed : null;
         if (!task) await new Promise((resolve) => setTimeout(resolve, 250));
       }
+      if (generation !== generationRef.current) return false;
       if (!task) throw new Error('尚未确认任务状态，请稍后重试停止');
       const stopped = task.status === 'running' ? await chatApi.stopRun(task.id) : task;
       if (generation !== generationRef.current) return false;
@@ -197,11 +216,12 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       await useChatStore.getState().loadSessionMessages(sid);
       return true;
     } catch (cause) {
+      if (generation !== generationRef.current) return false;
       const msg = cause instanceof Error ? cause.message : '停止任务失败';
       setError(msg);
       return false;
     } finally {
-      setStopping(false);
+      if (generation === generationRef.current) setStopping(false);
     }
   }, [disconnect]);
 
@@ -209,6 +229,10 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     if (typeof event.sequence === 'number') {
       if (event.sequence <= sequenceRef.current) return;
       sequenceRef.current = event.sequence;
+    }
+    if (cloudEnabled && ['browser_session', 'done', 'closed', 'error', 'access_revoked', 'transport_error'].includes(event.type ?? '')) {
+      refreshBrowser();
+      if (event.type === 'browser_session') return;
     }
     // Replaying browser commands must never repeat a click or form submission.
     if (event.replay && typeof event.type === 'string'
@@ -220,12 +244,14 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
 
     switch (type) {
       case 'run': {
+        subscribedRunId.current = undefined;
         const info = event as unknown as ChatRunInfo;
         runRef.current = info;
         setRun(info);
         break;
       }
       case 'run_status': {
+        subscribedRunId.current = undefined;
         const info = event as unknown as ChatRunInfo;
         runRef.current = info;
         setRun(info);
@@ -236,7 +262,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       case 'transport_error':
         reconnectNeededRef.current = true;
         abortRef.current = null;
-        setError('连接已断开，正在确认后台任务状态…');
+        setRecoveryNotice('连接已断开，正在确认后台任务状态…');
         scheduleRecovery.current();
         break;
 
@@ -391,6 +417,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         break;
 
       case 'done': {
+        subscribedRunId.current = undefined;
         flushPendingText();
         if (runRef.current) {
           runRef.current = { ...runRef.current, status: 'completed' };
@@ -621,14 +648,14 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       case 'closed':
         // 回放流正常结束但未收到 done（如空流/任务已结束）：复位 streaming
         abortRef.current = null;
-        if (runRef.current?.status === 'running' || reconnectNeededRef.current) {
+        if (runRef.current?.status === 'running' || reconnectNeededRef.current || subscribedRunId.current) {
           scheduleRecovery.current();
         } else {
           setStreaming((prev) => (prev.isStreaming ? IDLE_STREAMING : prev));
         }
         break;
     }
-  }, [disconnect, flushPendingText]);
+  }, [cloudEnabled, disconnect, flushPendingText, refreshBrowser]);
 
   consumeRef.current = handleEvent;
 
@@ -638,11 +665,13 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   useEffect(() => {
     if (turnSessionIdRef.current !== activeSessionId) {
       disconnect();
+      setError(null);
       turnSessionIdRef.current = activeSessionId;
     }
     if (!activeSessionId) return;
     let disposed = false;
     let busy = false;
+    let lookupFailed = false;
     let timer: number | undefined;
     let retryDelay = 1000;
     const schedule = () => {
@@ -661,25 +690,35 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         const info = await chatApi.latestRun(activeSessionId);
         if (disposed || generation !== generationRef.current || abortRef.current) return;
         retryDelay = 1000;
-        const changed = info?.id !== runRef.current?.id || info?.status !== runRef.current?.status;
+        setRecoveryNotice(null);
+        const recovering = lookupFailed || reconnectNeededRef.current;
+        lookupFailed = false;
+        const knownRun = runRef.current;
+        const changed = info?.id !== knownRun?.id || info?.status !== knownRun?.status;
         runRef.current = info;
         setRun(info);
         if (info?.status === 'running') {
           await useChatStore.getState().loadSessionMessages(activeSessionId);
           if (disposed || generation !== generationRef.current || abortRef.current) return;
-          const consume = beginTurn(activeSessionId, { flushOnDone: false });
+          const consume = beginTurn(activeSessionId, { flushOnDone: false, recoveredRun: info });
+          subscribedRunId.current = info.id;
           abortRef.current = chatApi.watchRun(info.id, consume);
-        } else if (changed || reconnectNeededRef.current) {
+        } else if (changed || recovering) {
           if (reconnectNeededRef.current) {
             reconnectNeededRef.current = false;
-            setError(info && info.id !== priorRunIdRef.current ? null : '未发现已受理的新任务，请检查消息后重试');
+            if (!knownRun && !subscribedRunId.current && (!info || info.id === priorRunIdRef.current)) {
+              setError((previous) => previous ?? '未发现已受理的新任务，请检查消息后重试');
+            }
           }
+          subscribedRunId.current = undefined;
           setStreaming(IDLE_STREAMING);
+          if (cloudEnabled && recovering) refreshBrowser();
           await useChatStore.getState().loadSessionMessages(activeSessionId);
         }
       } catch {
-        if (!disposed) {
-          setError('暂时无法读取后台任务状态，正在重试…');
+        if (!disposed && generation === generationRef.current && !abortRef.current) {
+          lookupFailed = true;
+          setRecoveryNotice('暂时无法读取后台任务状态，正在重试…');
           schedule();
           retryDelay = Math.min(retryDelay * 2, 30_000);
         }
@@ -704,7 +743,19 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       document.removeEventListener('visibilitychange', onVisibleOrOnline);
       window.removeEventListener('online', onVisibleOrOnline);
     };
-  }, [activeSessionId, beginTurn, disconnect]);
+  }, [activeSessionId, beginTurn, cloudEnabled, disconnect, refreshBrowser]);
+
+  const watchContinuation = useCallback((chatId: string, runId: string) => {
+    if (chatId !== activeSessionId || runRef.current?.id === runId || subscribedRunId.current === runId) return;
+    const consume = beginTurn(chatId, { flushOnDone: false });
+    subscribedRunId.current = runId;
+    abortRef.current = chatApi.watchRun(runId, consume);
+  }, [activeSessionId, beginTurn]);
+
+  const cloudBrowser = useCloudBrowserSession(
+    cloudEnabled ? activeSessionId : null, browserRevision,
+    watchContinuation, JSON.stringify([tenantId, username, desktopChatRoute]), options.onEnsureBrowserChat,
+  );
 
   const resume = useCallback(() => {
     const task = runRef.current;
@@ -720,8 +771,9 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     disconnect,
     streaming,
     setStreaming,
-    error,
+    error: error ?? recoveryNotice,
     setError,
+    cloudBrowser,
     abortRef,
     /** 当前轮会话 id（只读场景用，如 onEvent 前置钩子需要会话上下文） */
     turnSessionIdRef,

@@ -1,4 +1,5 @@
-import type { BrowserAuthorization } from '@/lib/api/localBrowser';
+import CloudBrowserToggle from '@/components/chat/CloudBrowserToggle';
+import { browserAuthorizationFields, type BrowserAuthorization } from '@/lib/api/cloudBrowser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useChatStore } from '@/stores/chatStore';
@@ -9,12 +10,15 @@ import { handleUiActionEvent } from '@/hooks/useUiActionEvents';
 import { buildPageContext } from '@/lib/uiActions/registry';
 import type { ChatAttachment, FileAttachmentRef } from '@/lib/types';
 import ChatRunNotice from '@/components/chat/ChatRunNotice';
+import { useAgentDetails } from '@/components/agent-config/useAgentDetails';
 import ChatWindow from '@/components/chat/ChatWindow';
 import ChatHistorySidebar from '@/components/chat/ChatHistorySidebar';
 import SandboxFilePanel from '@/components/chat/SandboxFilePanel';
 import WebpagePreviewPanel from '@/components/chat/WebpagePreviewPanel';
 import { Alert, App, Button, Tooltip } from 'antd';
 import { PlusOutlined, DeleteOutlined } from '@ant-design/icons';
+
+const ignoreAgentLookupError = () => {};
 
 export default function ChatPage() {
   const { sessionId: urlSessionId } = useParams<{ sessionId?: string }>();
@@ -29,8 +33,9 @@ export default function ChatPage() {
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
-  const { run, stopping, resume, streaming, error, setError, turnSessionIdRef, sendTurn, interrupt } =
+  const { run, stopping, resume, streaming, error, setError, turnSessionIdRef, sendTurn, interrupt, cloudBrowser } =
     useChatStream({
+      cloudBrowser: true,
       desktopChatRoute: '/chat',
       onEvent: (event) => {
         // ui_* 页内操作事件统一进全局 store
@@ -98,7 +103,7 @@ export default function ChatPage() {
 
       usePetStore.getState().startTask(sessionId, content);
 
-      const accepted = await sendTurn({ session_id: sessionId, browser_grant_id: browser?.grantId, message: content, attachments, file_attachments: fileAttachments, page_context: buildPageContext() });
+      const accepted = await sendTurn({ session_id: sessionId, ...browserAuthorizationFields(browser), message: content, attachments, file_attachments: fileAttachments, page_context: browser && 'cloudSessionId' in browser ? undefined : buildPageContext() });
       if (!accepted) return false;
       addMessage(sessionId, {
         id: `msg-user-${Date.now()}`,
@@ -147,17 +152,24 @@ export default function ChatPage() {
     });
   };
 
-  const handleEditResend = useCallback((content: string) => {
+  const handleEditResend = useCallback((content: string, browser?: BrowserAuthorization) => {
     if (streaming.isStreaming) {
       enqueue(content, []);
       return;
     }
-    handleSend(content);
+    void handleSend(content, [], [], browser);
   }, [streaming.isStreaming, enqueue, handleSend]);
 
   const handleStop = () => {
     // Stop only cancels the current turn; queued messages stay in the queue.
     interruptStream();
+  };
+
+  const handleEnsureSession = async () => {
+    if (activeSessionId) return activeSessionId;
+    const sid = await createSession('新对话');
+    if (sid) navigate(`/chat/${sid}`, { replace: true });
+    return sid || null;
   };
 
   const currentMessages = activeSessionId ? messages[activeSessionId] || [] : [];
@@ -166,6 +178,10 @@ export default function ChatPage() {
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
   );
+
+  const { agent: browserAgent } = useAgentDetails(activeSession?.agent_id ?? undefined, ignoreAgentLookupError);
+
+  const cloudBrowserAvailable = !!browserAgent?.cloud_browser_enabled;
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
@@ -190,15 +206,18 @@ export default function ChatPage() {
             aria-label="新对话"
           />
         </Tooltip>
+        {(cloudBrowserAvailable || cloudBrowser.session) && <CloudBrowserToggle open={cloudBrowser.open} onToggle={cloudBrowser.toggle} className="shrink-0" />}
       </div>
 
       {/* Main content: sidebar + chat */}
-      <div className="flex flex-1 overflow-hidden relative">
+      <div className="relative flex min-h-0 flex-1 overflow-clip">
         {/* History sidebar */}
         <ChatHistorySidebar />
 
         {/* Chat area */}
         <ChatWindow
+          cloudBrowser={cloudBrowser}
+          cloudBrowserAvailable={cloudBrowserAvailable}
           loading={messagesLoading}
           messages={{ messages: currentMessages, streaming, streamingMessageId: streaming.isStreaming ? run?.assistant_message_id : undefined, conversationId: activeSessionId, onNewChat: handleNewChat, onEditResend: handleEditResend }}
           status={<>
@@ -211,12 +230,7 @@ export default function ChatPage() {
           </>}
           input={{
             browserAvailable: !!activeSession?.agent_id,
-            onSend: handleSend, onStop: handleStop, isStreaming: streaming.isStreaming, sessionId: activeSessionId, onEnsureSession: async () => {
-              if (activeSessionId) return activeSessionId;
-              const sid = await createSession('新对话');
-              navigate(`/chat/${sid}`, { replace: true });
-              return sid;
-            },
+            onSend: handleSend, onStop: handleStop, isStreaming: streaming.isStreaming, sessionId: activeSessionId, onEnsureSession: handleEnsureSession,
             queue, onQueue: enqueue, onQueueSendNow: sendQueuedNow, onQueueRemove: removeQueued,
           }}
         />
