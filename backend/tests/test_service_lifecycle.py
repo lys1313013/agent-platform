@@ -96,6 +96,27 @@ async def test_normal_shutdown_follows_dependencies_and_clears_globals(services)
     assert not hasattr(services.app.state, "channel_connection_manager")
 
 
+async def test_local_api_skips_shared_consumers(services, monkeypatch):
+    monkeypatch.setenv("BACKGROUND_CONSUMERS_ENABLED", "false")
+    monkeypatch.setattr(lifecycle.settings, "server", type(lifecycle.settings.server)())
+    graph = Mock()
+    monkeypatch.setattr(lifecycle, "start_graph_workers", graph)
+
+    async with lifecycle.lifespan(services.app):
+        assert scheduler_module.get_global_scheduler() is None
+        assert connection_manager.get_global_channel_manager() is None
+        assert not hasattr(services.app.state, "channel_webhooks_mounted")
+        executor = services.app.state.tool_executor
+        assert executor.mcp_manager is services.mcp
+        assert executor.remote_manager is services.app.state.remote_manager
+        assert executor.remote_executor is not None
+        assert "remote.start" in services.calls
+
+    graph.assert_not_called()
+    assert {"mcp.start", "mcp.reconnect.start", "scheduler.start", "channels.start"}.isdisjoint(services.calls)
+    assert closed(services)[-1] == "database.close"
+
+
 async def test_partial_startup_releases_already_created_services(services):
     services.hooks.start.side_effect = RuntimeError("hook start failed")
     with pytest.raises(RuntimeError, match="hook start failed"):

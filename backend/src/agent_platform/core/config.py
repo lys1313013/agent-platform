@@ -26,6 +26,12 @@ class DatabaseSettings(BaseSettings):
         default=False,
         description="启动时重新检查迁移版本，不绕过未标记数据库的结构保护",
     )
+    auto_migrate: bool = Field(
+        default=True,
+        description="启动时自动迁移数据库。关闭后要求数据库版本与本地 Alembic head 一致。",
+    )
+    pool_size: int = Field(default=20, ge=1)
+    max_overflow: int = Field(default=10, ge=0)
 
 
 class RedisSettings(BaseSettings):
@@ -231,6 +237,10 @@ class ServerSettings(BaseSettings):
     port: int = Field(default=8100, ge=1, le=65535)
     cors_origins: str = Field(default="http://localhost:1717")
     log_level: str = Field(default="INFO", pattern="^(DEBUG|INFO|WARNING|ERROR)$")
+    background_consumers_enabled: bool = Field(
+        default=True,
+        description="启动定时任务、渠道、图谱作业和 MCP 自动连接。",
+    )
     reload: bool = Field(
         default=False,
         description="Auto-restart server when source code changes (dev only).",

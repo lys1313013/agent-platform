@@ -3,7 +3,9 @@
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import ValidationError
 
+from agent_platform.core.config import DatabaseSettings
 from agent_platform.db import connection
 
 
@@ -24,6 +26,29 @@ class _Engine:
 
     def connect(self) -> _ConnectionContext:
         return _ConnectionContext(self.conn)
+
+
+def test_engine_uses_configured_connection_pool(monkeypatch):
+    monkeypatch.setenv("DATABASE_POOL_SIZE", "4")
+    monkeypatch.setenv("DATABASE_MAX_OVERFLOW", "0")
+    monkeypatch.setattr(connection.settings, "db", DatabaseSettings())
+    monkeypatch.setattr(connection, "_engine", None)
+    create_engine = Mock()
+    monkeypatch.setattr(connection, "create_async_engine", create_engine)
+
+    assert connection.get_engine() is create_engine.return_value
+    assert create_engine.call_args.kwargs["pool_size"] == 4
+    assert create_engine.call_args.kwargs["max_overflow"] == 0
+
+
+@pytest.mark.parametrize(("env_var", "value", "field"), [
+    ("DATABASE_POOL_SIZE", "0", "pool_size"),
+    ("DATABASE_MAX_OVERFLOW", "-1", "max_overflow"),
+])
+def test_rejects_invalid_connection_pool_settings(monkeypatch, env_var, value, field):
+    monkeypatch.setenv(env_var, value)
+    with pytest.raises(ValidationError, match=field):
+        DatabaseSettings()
 
 
 @pytest.mark.asyncio
@@ -63,6 +88,7 @@ async def test_ambiguous_history_blocks_upgrade_before_alembic(monkeypatch):
 async def test_new_and_existing_databases_share_upgrade_path(monkeypatch, state):
     engine = _Engine(AsyncMock())
     upgrade = AsyncMock()
+    monkeypatch.setattr(connection.settings.db, "auto_migrate", True)
     monkeypatch.setattr(connection, "get_engine", lambda: engine)
     monkeypatch.setattr(connection, "_local_alembic_heads", lambda: {"head"})
     monkeypatch.setattr(connection, "_db_schema_state", AsyncMock(return_value=state))
@@ -71,10 +97,34 @@ async def test_new_and_existing_databases_share_upgrade_path(monkeypatch, state)
     upgrade.assert_awaited_once_with(engine, {"head"})
 
 
+@pytest.mark.parametrize("state", ["current", "behind", "empty", "legacy"])
+async def test_disabled_auto_migration_requires_current_schema(monkeypatch, state):
+    conn = AsyncMock()
+    upgrade = AsyncMock()
+    schema_state = AsyncMock(return_value=state)
+    monkeypatch.setenv("DATABASE_AUTO_MIGRATE", "false")
+    monkeypatch.setattr(connection.settings, "db", type(connection.settings.db)())
+    monkeypatch.setattr(connection, "get_engine", lambda: _Engine(conn))
+    monkeypatch.setattr(connection, "_local_alembic_heads", lambda: {"expected_head"})
+    monkeypatch.setattr(connection, "_db_schema_state", schema_state)
+    monkeypatch.setattr(connection, "_auto_upgrade_schema", upgrade)
+
+    if state == "current":
+        await connection.init_db()
+    else:
+        with pytest.raises(RuntimeError, match=r"DATABASE_AUTO_MIGRATE=false.*expected_head"):
+            await connection.init_db()
+
+    schema_state.assert_awaited_once_with(conn, {"expected_head"})
+    upgrade.assert_not_awaited()
+    conn.execute.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_force_bootstrap_cannot_stamp_unversioned_history(monkeypatch):
     engine = _Engine(AsyncMock())
     upgrade = AsyncMock()
+    monkeypatch.setattr(connection.settings.db, "auto_migrate", True)
     monkeypatch.setattr(connection.settings.db, "bootstrap_force", True)
     monkeypatch.setattr(connection, "get_engine", lambda: engine)
     monkeypatch.setattr(connection, "_local_alembic_heads", lambda: {"head"})

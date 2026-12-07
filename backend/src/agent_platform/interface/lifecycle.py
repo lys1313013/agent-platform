@@ -19,6 +19,7 @@ from agent_platform.channels.connection_manager import (
 from agent_platform.channels.feishu.webhook_transport import build_webhook_router
 from agent_platform.core.chat import background_tasks
 from agent_platform.core.chat_runs import shutdown as shutdown_chat_runs
+from agent_platform.core.config import settings
 from agent_platform.core.task_events import broker
 from agent_platform.cron_jobs.scheduler import get_global_scheduler, set_global_scheduler
 from agent_platform.db.connection import close_db, get_session_factory, init_db
@@ -203,8 +204,10 @@ async def lifespan(app: FastAPI):
         mark("tool_registry+handlers")
         mcp = MCPManager()
         own(infrastructure, "mcp", mcp.shutdown)
-        await connect_mcp_servers(mcp, factory)
-        mcp.start()
+        consumers_enabled = settings.server.background_consumers_enabled
+        if consumers_enabled:
+            await connect_mcp_servers(mcp, factory)
+            mcp.start()
         executor.mcp_manager = mcp
         mark("mcp_connect")
         remote = RemoteToolManager(executor.registry)
@@ -235,13 +238,17 @@ async def lifespan(app: FastAPI):
         hooks.start(sandbox)
         app.state.hook_manager = hooks
         owned_state.append(("hook_manager", hooks))
-        own(runs, "graph_extraction", start_graph_workers(factory))
+        if consumers_enabled:
+            own(runs, "graph_extraction", start_graph_workers(factory))
         own(runs, "background_tasks", shutdown_background_tasks)
         own(runs, "rooms", shutdown_rooms)
         own(runs, "chat_runs", shutdown_chat_runs)
         own(runs, "task_event_broker", broker.shutdown)
-        await start_scheduler(app, factory, executor, ingress)
-        mark("scheduler")
-        await start_channels(app, factory, executor, ingress)
-        mark("channels")
+        if consumers_enabled:
+            await start_scheduler(app, factory, executor, ingress)
+            mark("scheduler")
+            await start_channels(app, factory, executor, ingress)
+            mark("channels")
+        else:
+            logger.info("background_consumers_disabled")
         yield

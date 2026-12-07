@@ -58,8 +58,8 @@ def get_engine() -> AsyncEngine:
         _engine = create_async_engine(
             settings.db.url,
             echo=settings.server.log_level == "DEBUG",
-            pool_size=20,
-            max_overflow=10,
+            pool_size=settings.db.pool_size,
+            max_overflow=settings.db.max_overflow,
             pool_pre_ping=True,
             # 外部 DB 不可达时快速失败而非无限挂起：连接 + 连接池 checkout 各 8s 上限
             connect_args=connect_args,
@@ -179,6 +179,11 @@ async def init_db() -> None:
         state = await _db_schema_state(conn, heads)
     if state == "current":
         return
+    if not settings.db.auto_migrate:
+        raise RuntimeError(
+            "DATABASE_AUTO_MIGRATE=false，数据库版本与本地 Alembic head 不一致"
+            f"（状态 {state}，目标 {', '.join(sorted(heads))}），服务停止启动"
+        )
     if state == "legacy":
         raise RuntimeError(
             "数据库存在未标记版本的表，无法安全推断迁移起点；"
