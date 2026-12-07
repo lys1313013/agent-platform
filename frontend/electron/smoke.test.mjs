@@ -288,7 +288,25 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     await t.waitFor(async () => assert.equal(await countNotifications(), 3), { timeout: 5000 });
     await app.evaluate(() => globalThis.chatNotifications.at(-1).emit('failed'));
     await window.evaluate(window => { window.restore(); window.focus(); });
-    await page.getByRole('button', { name: '查看对话' }).waitFor();
+    await page.getByText('横幅不可用时的回复', { exact: true }).waitFor();
+
+    const viewChat = page.getByRole('button', { name: '查看对话' });
+    await send('切换对话后系统通知不可用');
+    assert.equal(await viewChat.count(), 0);
+    await switcher(agent).click();
+    await page.getByRole('menuitem', { name: alternateAgent.name }).click();
+    await page.waitForURL(`${backendOrigin}/portal/agents/${alternateAgent.id}/chat`);
+    await window.evaluate(window => window.minimize());
+    await t.waitFor(async () => assert.equal(await window.evaluate(window => window.isMinimized()), true));
+    await app.evaluate(({ Notification }) => { Notification.isSupported = () => false; });
+    completeTurn('切换对话后的回复');
+    await viewChat.waitFor({ state: 'attached' });
+    await window.evaluate(window => { window.restore(); window.focus(); });
+    await viewChat.waitFor();
+    await page.goBack();
+    await page.waitForURL(chatUrl);
+    await page.getByText('切换对话后的回复', { exact: true }).waitFor();
+    await viewChat.waitFor({ state: 'detached' });
   } finally {
     await app.close();
   }

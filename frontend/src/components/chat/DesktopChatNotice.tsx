@@ -1,22 +1,34 @@
 import { useEffect } from 'react';
 import { Button, notification } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { matchPath, useLocation, useNavigate } from 'react-router-dom';
+
+function chatSessionId(pathname: string) {
+  const match = matchPath('/chat/:sessionId', pathname)
+    ?? matchPath('/agents/:agentId/chat/:sessionId', pathname)
+    ?? matchPath('/portal/agents/:agentId/chat/:sessionId', pathname);
+  return match?.params.sessionId;
+}
 
 export default function DesktopChatNotice() {
   const [notice, contextHolder] = notification.useNotification({ placement: 'topRight', maxCount: 3 });
   const navigate = useNavigate();
+  const currentSessionId = chatSessionId(useLocation().pathname);
 
-  useEffect(() => window.aioDesktop?.onChatNotice(pathname => {
-    notice.info({
-      key: pathname,
-      title: '智能体已回复',
-      duration: 0,
-      actions: <Button type="link" onClick={() => {
-        void navigate(pathname);
-        notice.destroy(pathname);
-      }}>查看对话</Button>,
+  useEffect(() => {
+    if (currentSessionId) notice.destroy(currentSessionId);
+
+    return window.aioDesktop?.onChatNotice(pathname => {
+      const sessionId = chatSessionId(pathname);
+      if (!sessionId || sessionId === currentSessionId) return;
+
+      notice.info({
+        key: sessionId,
+        title: '智能体已回复',
+        duration: 0,
+        actions: <Button type="link" onClick={() => void navigate(pathname)}>查看对话</Button>,
+      });
     });
-  }), [navigate, notice]);
+  }, [currentSessionId, navigate, notice]);
 
   return contextHolder;
 }
