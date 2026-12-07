@@ -50,6 +50,8 @@ async def summarize_content(text: str, max_chars: int, tenant_id: UUID) -> str |
             model=model.model_name,
             base_url=model.provider.base_url,
             api_key=model.provider.api_key_encrypted,
+            service_tier=model.service_tier,
+            extra_request_params=model.extra_request_params,
         )
         # Keep the prompt itself within a sane size — summarize in one shot.
         # temperature 不显式传入：部分模型（如 k3）只允许默认值，硬编码会被网关 400 拒绝

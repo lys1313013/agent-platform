@@ -16,6 +16,11 @@ from agent_platform.auth.dependencies import AdminUser
 from agent_platform.core.credentials import decrypt_secret, encrypt_secret
 from agent_platform.db.connection import get_db
 from agent_platform.db.models import LLMModel, LLMProvider
+from agent_platform.llm.request_options import (
+    ExtraRequestParams,
+    ServiceTier,
+    validate_request_options,
+)
 
 router = APIRouter(prefix="/api/admin/models", tags=["admin-models"])
 
@@ -51,7 +56,12 @@ class ProviderUpdate(BaseModel):
     is_active: bool | None = None
 
 
-class ModelOut(BaseModel):
+class ModelRequestOptions(BaseModel):
+    service_tier: ServiceTier | None = None
+    extra_request_params: ExtraRequestParams | None = None
+
+
+class ModelOut(ModelRequestOptions):
     id: UUID
     provider_id: UUID
     provider_name: str = ""
@@ -64,19 +74,32 @@ class ModelOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class ModelCreate(BaseModel):
+class ModelCreate(ModelRequestOptions):
     provider_id: UUID
     name: str = Field(..., min_length=1, max_length=128)
     model_name: str = Field(..., min_length=1, max_length=256)
     is_multimodal: bool = False
 
 
-class ModelUpdate(BaseModel):
+class ModelUpdate(ModelRequestOptions):
     provider_id: UUID | None = None
     name: str | None = Field(default=None, min_length=1, max_length=128)
     model_name: str | None = Field(default=None, min_length=1, max_length=256)
     is_multimodal: bool | None = None
     is_active: bool | None = None
+
+
+def _model_out(model: LLMModel, provider_name: str) -> ModelOut:
+    return ModelOut.model_validate(model).model_copy(update={"provider_name": provider_name})
+
+
+def _validate_model_request_options(
+    provider_type: str | None, tier: str | None, params: ExtraRequestParams | None,
+) -> None:
+    try:
+        validate_request_options(provider_type, tier, params)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 # ---- Providers ----
@@ -137,16 +160,25 @@ async def update_provider(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     result = await db.execute(
-        select(LLMProvider).where(LLMProvider.id == provider_id, LLMProvider.tenant_id == admin.tenant_id)
+        select(LLMProvider)
+        .where(LLMProvider.id == provider_id, LLMProvider.tenant_id == admin.tenant_id)
+        .with_for_update()
     )
     provider = result.scalar_one_or_none()
     if not provider:
         raise HTTPException(status_code=404, detail="供应商不存在")
 
+    if req.provider_type is not None and req.provider_type != provider.provider_type:
+        configured_tiers = await db.scalars(
+            select(LLMModel.service_tier)
+            .where(LLMModel.provider_id == provider_id, LLMModel.tenant_id == admin.tenant_id)
+            .distinct()
+        )
+        for tier in configured_tiers:
+            _validate_model_request_options(req.provider_type, tier, None)
+        provider.provider_type = req.provider_type
     if req.name is not None:
         provider.name = req.name
-    if req.provider_type is not None:
-        provider.provider_type = req.provider_type
     if req.base_url is not None:
         provider.base_url = req.base_url
     if req.api_key is not None:
@@ -256,7 +288,7 @@ async def batch_create_models(
     req: BatchModelCreate,
     admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-) -> list[dict]:
+) -> list[ModelOut]:
     """Batch import models for a provider."""
     result = await db.execute(
         select(LLMProvider).where(LLMProvider.id == req.provider_id, LLMProvider.tenant_id == admin.tenant_id)
@@ -295,19 +327,7 @@ async def batch_create_models(
             created[0].is_default = True
             await db.flush()
 
-    return [
-        {
-            "id": m.id,
-            "provider_id": m.provider_id,
-            "provider_name": provider.name,
-            "name": m.name,
-            "model_name": m.model_name,
-            "is_multimodal": m.is_multimodal,
-            "is_default": m.is_default,
-            "is_active": m.is_active,
-        }
-        for m in created
-    ]
+    return [_model_out(model, provider.name) for model in created]
 
 
 # ---- Models ----
@@ -317,26 +337,16 @@ async def batch_create_models(
 async def list_models(
     admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-) -> list[dict]:
+) -> list[ModelOut]:
     result = await db.execute(
         select(LLMModel)
         .options(selectinload(LLMModel.provider))
         .where(LLMModel.tenant_id == admin.tenant_id)
         .order_by(LLMModel.created_at)
     )
-    models = result.scalars().all()
     return [
-        {
-            "id": m.id,
-            "provider_id": m.provider_id,
-            "provider_name": m.provider.name if m.provider else "",
-            "name": m.name,
-            "model_name": m.model_name,
-            "is_multimodal": m.is_multimodal,
-            "is_default": m.is_default,
-            "is_active": m.is_active,
-        }
-        for m in models
+        _model_out(model, model.provider.name if model.provider else "")
+        for model in result.scalars()
     ]
 
 
@@ -345,14 +355,17 @@ async def create_model(
     req: ModelCreate,
     admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-) -> dict:
-    # Verify provider exists
+) -> ModelOut:
+    # Serialize with provider type changes while validating this model's options.
     result = await db.execute(
-        select(LLMProvider).where(LLMProvider.id == req.provider_id, LLMProvider.tenant_id == admin.tenant_id)
+        select(LLMProvider)
+        .where(LLMProvider.id == req.provider_id, LLMProvider.tenant_id == admin.tenant_id)
+        .with_for_update(read=True)
     )
     provider = result.scalar_one_or_none()
     if not provider:
         raise HTTPException(status_code=404, detail="供应商不存在")
+    _validate_model_request_options(provider.provider_type, req.service_tier, req.extra_request_params)
 
     model = LLMModel(
         tenant_id=admin.tenant_id,
@@ -360,6 +373,8 @@ async def create_model(
         name=req.name,
         model_name=req.model_name,
         is_multimodal=req.is_multimodal,
+        service_tier=req.service_tier,
+        extra_request_params=req.extra_request_params,
     )
     db.add(model)
     await db.flush()
@@ -372,16 +387,7 @@ async def create_model(
         model.is_default = True
         await db.flush()
 
-    return {
-        "id": model.id,
-        "provider_id": model.provider_id,
-        "provider_name": provider.name,
-        "name": model.name,
-        "model_name": model.model_name,
-        "is_multimodal": model.is_multimodal,
-        "is_default": model.is_default,
-        "is_active": model.is_active,
-    }
+    return _model_out(model, provider.name)
 
 
 @router.put("/{model_id}", response_model=ModelOut)
@@ -390,23 +396,33 @@ async def update_model(
     req: ModelUpdate,
     admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-) -> dict:
+) -> ModelOut:
     result = await db.execute(
         select(LLMModel)
-        .options(selectinload(LLMModel.provider))
         .where(LLMModel.id == model_id, LLMModel.tenant_id == admin.tenant_id)
+        .with_for_update()
     )
     model = result.scalar_one_or_none()
     if not model:
         raise HTTPException(status_code=404, detail="模型不存在")
 
-    if req.provider_id is not None:
-        prov_result = await db.execute(
-            select(LLMProvider).where(LLMProvider.id == req.provider_id, LLMProvider.tenant_id == admin.tenant_id)
-        )
-        if not prov_result.scalar_one_or_none():
-            raise HTTPException(status_code=404, detail="供应商不存在")
-        model.provider_id = req.provider_id
+    provider = await db.scalar(
+        select(LLMProvider)
+        .where(LLMProvider.id == (req.provider_id or model.provider_id), LLMProvider.tenant_id == admin.tenant_id)
+        .with_for_update(read=True)
+    )
+    if req.provider_id is not None and provider is None:
+        raise HTTPException(status_code=404, detail="供应商不存在")
+
+    changed = req.model_fields_set
+    service_tier = req.service_tier if "service_tier" in changed else model.service_tier
+    extra_params = req.extra_request_params if "extra_request_params" in changed else model.extra_request_params
+    _validate_model_request_options(provider.provider_type if provider else None, service_tier, extra_params)
+    model.service_tier = service_tier
+    model.extra_request_params = extra_params
+
+    if provider is not None:
+        model.provider_id = provider.id
     if req.name is not None:
         model.name = req.name
     if req.model_name is not None:
@@ -418,27 +434,7 @@ async def update_model(
 
     await db.flush()
 
-    provider_name = ""
-    if model.provider:
-        provider_name = model.provider.name
-    else:
-        prov_result = await db.execute(
-            select(LLMProvider).where(LLMProvider.id == model.provider_id, LLMProvider.tenant_id == admin.tenant_id)
-        )
-        prov = prov_result.scalar_one_or_none()
-        if prov:
-            provider_name = prov.name
-
-    return {
-        "id": model.id,
-        "provider_id": model.provider_id,
-        "provider_name": provider_name,
-        "name": model.name,
-        "model_name": model.model_name,
-        "is_multimodal": model.is_multimodal,
-        "is_default": model.is_default,
-        "is_active": model.is_active,
-    }
+    return _model_out(model, provider.name if provider else "")
 
 
 @router.delete("/{model_id}")
@@ -478,7 +474,7 @@ async def set_default_model(
     model_id: UUID,
     admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-) -> dict:
+) -> ModelOut:
     result = await db.execute(
         select(LLMModel)
         .options(selectinload(LLMModel.provider))
@@ -506,13 +502,4 @@ async def set_default_model(
         if prov:
             provider_name = prov.name
 
-    return {
-        "id": model.id,
-        "provider_id": model.provider_id,
-        "provider_name": provider_name,
-        "name": model.name,
-        "model_name": model.model_name,
-        "is_multimodal": model.is_multimodal,
-        "is_default": model.is_default,
-        "is_active": model.is_active,
-    }
+    return _model_out(model, provider_name)

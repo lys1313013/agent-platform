@@ -33,7 +33,7 @@ import {
   Tooltip,
 } from 'antd';
 import { adminApi } from '@/lib/api';
-import type { LLMProvider, LLMModel } from '@/lib/api';
+import type { LLMProvider, LLMModel, ModelServiceTier } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { Navigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
@@ -50,6 +50,33 @@ const PROVIDER_META: Record<string, { label: string; color: string; icon: string
 
 // Number of models visible by default before collapsing
 const VISIBLE_MODEL_COUNT = 5;
+
+interface ModelFormValues {
+  provider_id: string;
+  name: string;
+  model_name: string;
+  is_active: boolean;
+  is_multimodal: boolean;
+  service_tier?: ModelServiceTier;
+  extra_request_params?: string;
+}
+
+function parseExtraRequestParams(value?: string): Record<string, unknown> | null {
+  if (!value?.trim()) return null;
+  let params: unknown;
+  try {
+    params = JSON.parse(value, (_key, item: unknown) => {
+      if (typeof item === 'number' && !Number.isFinite(item)) throw new RangeError();
+      return item;
+    });
+  } catch {
+    throw new Error('请输入有效的 JSON');
+  }
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new Error('额外请求参数必须是 JSON 对象');
+  }
+  return params as Record<string, unknown>;
+}
 
 export default function ModelManagementPage() {
   const { message } = App.useApp();
@@ -172,7 +199,11 @@ export default function ModelManagementPage() {
 
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<LLMModel | null>(null);
-  const [modelForm] = Form.useForm();
+  const [modelForm] = Form.useForm<ModelFormValues>();
+  const modelProviderId = Form.useWatch('provider_id', modelForm);
+  const modelProviderType = providers.find((provider) => provider.id === modelProviderId)?.provider_type;
+  const supportsServiceTier = modelProviderType === 'openai' || modelProviderType === 'openai_responses';
+  const supportsUltrafast = modelProviderType === 'openai_responses';
 
   const openModelModal = (providerId?: string, model?: LLMModel) => {
     if (model) {
@@ -183,6 +214,8 @@ export default function ModelManagementPage() {
         model_name: model.model_name,
         is_multimodal: model.is_multimodal,
         is_active: model.is_active,
+        service_tier: model.service_tier ?? undefined,
+        extra_request_params: model.extra_request_params ? JSON.stringify(model.extra_request_params, null, 2) : '',
       });
     } else {
       setEditingModel(null);
@@ -193,15 +226,18 @@ export default function ModelManagementPage() {
   };
 
   const handleModelSave = async () => {
+    if (modelSaving) return;
+    setModelSaving(true);
     try {
       const values = await modelForm.validateFields();
-      setModelSaving(true);
       const payload = {
         provider_id: values.provider_id,
         name: values.name,
         model_name: values.model_name,
         is_multimodal: values.is_multimodal ?? false,
         is_active: values.is_active ?? true,
+        service_tier: values.service_tier ?? null,
+        extra_request_params: parseExtraRequestParams(values.extra_request_params),
       };
       if (editingModel) {
         await adminApi.updateModel(editingModel.id, payload);
@@ -633,6 +669,38 @@ export default function ModelManagementPage() {
               extra="API 调用时使用的实际模型名称，如 gpt-4o、claude-sonnet-4-20250514。"
             >
               <Input placeholder="gpt-4o" />
+            </Form.Item>
+            <Form.Item
+              name="service_tier"
+              label="服务档位"
+              dependencies={['provider_id']}
+              extra="Ultrafast 需要 OpenAI Responses API 供应商。"
+              rules={[{ validator: async (_, value?: ModelServiceTier) => {
+                if (value === 'ultrafast' && !supportsUltrafast) {
+                  throw new Error('Ultrafast 仅支持 OpenAI Responses API 供应商');
+                }
+                if (value && !supportsServiceTier) {
+                  throw new Error('当前供应商不支持此服务档位，请清空后保存');
+                }
+              } }]}
+            >
+              <Select
+                allowClear
+                placeholder="跟随上游默认"
+                options={[
+                  { label: 'Fast', value: 'fast', disabled: !supportsServiceTier },
+                  { label: 'Fast（priority）', value: 'priority', disabled: !supportsServiceTier },
+                  { label: 'Ultrafast', value: 'ultrafast', disabled: !supportsUltrafast },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item
+              name="extra_request_params"
+              label="额外请求参数"
+              extra="填写上游接口支持的 JSON 对象，参数会添加到请求体顶层。"
+              rules={[{ validator: async (_, value?: string) => { parseExtraRequestParams(value); } }]}
+            >
+              <Input.TextArea rows={3} spellCheck={false} className="font-mono" placeholder="{}" />
             </Form.Item>
             <Form.Item
               name="is_multimodal"

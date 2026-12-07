@@ -11,7 +11,14 @@ export interface LLMProvider {
   is_active: boolean;
 }
 
-export interface LLMModel {
+export type ModelServiceTier = 'fast' | 'priority' | 'ultrafast';
+
+interface ModelRequestOptions {
+  service_tier?: ModelServiceTier | null;
+  extra_request_params?: Record<string, unknown> | null;
+}
+
+export interface LLMModel extends ModelRequestOptions {
   id: string;
   provider_id: string;
   provider_name: string;
@@ -64,14 +71,19 @@ export const adminApi = {
     return request<LLMModel[]>('/admin/models');
   },
 
-  createModel(data: { provider_id: string; name: string; model_name: string; is_multimodal?: boolean }) {
+  createModel(data: ModelRequestOptions & {
+    provider_id: string;
+    name: string;
+    model_name: string;
+    is_multimodal?: boolean;
+  }) {
     return request<LLMModel>('/admin/models', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   },
 
-  updateModel(id: string, data: {
+  updateModel(id: string, data: ModelRequestOptions & {
     provider_id?: string;
     name?: string;
     model_name?: string;

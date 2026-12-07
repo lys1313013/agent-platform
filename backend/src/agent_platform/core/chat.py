@@ -486,6 +486,8 @@ async def build_agent_provider(
         enable_retry=config.enable_retry,
         langfuse_client=get_langfuse_client(),
         supports_vision=bool(model_to_use.is_multimodal),
+        service_tier=model_to_use.service_tier,
+        extra_request_params=model_to_use.extra_request_params,
     )
     logger.info(
         "使用模型",

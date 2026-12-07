@@ -101,7 +101,10 @@ async def test_agent_replays_parallel_calls_and_reasoning_without_storing_them()
     executor = Mock()
     executor.registry.get.return_value = None
     trace = Mock()
-    async with _provider(handler, temperature=0.7, langfuse_client=trace) as provider:
+    async with _provider(
+        handler, temperature=0.7, langfuse_client=trace, service_tier="ultrafast",
+        extra_request_params={"reasoning": {"effort": "low"}},
+    ) as provider:
         loop = AgentLoop(provider=provider, tool_executor=executor, execution_tenant_id=uuid4(), trust_level="auto_all")
         loop.execution_agent_id = uuid4()
 
@@ -120,6 +123,8 @@ async def test_agent_replays_parallel_calls_and_reasoning_without_storing_them()
         assert "previous_response_id" not in request
         assert "max_tokens" not in request and "max_output_tokens" not in request
         assert "temperature" not in request
+        assert request["service_tier"] == "ultrafast"
+        assert request["reasoning"] == {"effort": "low"}
         assert request["include"] == ["reasoning.encrypted_content"]
         assert request["tools"] == [
             {"type": "function", "strict": False, **tool["function"]} for tool in tools
@@ -132,11 +137,14 @@ async def test_agent_replays_parallel_calls_and_reasoning_without_storing_them()
     assert "opaque" not in repr(output)
 
 
-async def test_non_stream_maps_text_images_limit_and_usage():
+@pytest.mark.parametrize("service_tier", [None, "ultrafast"])
+async def test_non_stream_maps_text_images_limit_and_usage(service_tier):
     def handler(request):
         assert request.url.path == "/v1/responses"
         body = json.loads(request.content)
         assert body["stream"] is False
+        assert body.get("service_tier") == service_tier
+        assert ("service_tier" in body) == (service_tier is not None)
         assert body["max_output_tokens"] == 80
         assert "max_tokens" not in body and "tools" not in body
         assert body["input"] == [
@@ -148,7 +156,7 @@ async def test_non_stream_maps_text_images_limit_and_usage():
         ]
         return httpx.Response(200, json=_response(_text("ok")))
 
-    async with _provider(handler) as provider:
+    async with _provider(handler, service_tier=service_tier) as provider:
         result = await provider.complete([
             LLMMessage(role="system", content="system prompt"),
             LLMMessage(role="user", content=[

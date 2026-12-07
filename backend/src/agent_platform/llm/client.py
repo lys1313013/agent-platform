@@ -15,7 +15,13 @@ import openai
 import structlog
 from langfuse import Langfuse
 
+from agent_platform.browser.context import is_private_browser_run
 from agent_platform.core.credentials import decrypt_secret
+from agent_platform.llm.request_options import (
+    ExtraRequestParams,
+    request_body_options,
+    validate_request_options,
+)
 from agent_platform.llm.tool_schema import (
     call_with_schema_fallback,
     prepare_tools,
@@ -75,7 +81,7 @@ async def _retry_with_backoff(
                     attempt=attempt,
                     max_retries=_MAX_RETRIES,
                     delay=delay,
-                    error=str(e),
+                    error=type(e).__name__ if is_private_browser_run() else str(e),
                 )
                 await asyncio.sleep(delay)
             else:
@@ -245,7 +251,10 @@ class OpenAIProvider(LLMProvider):
         enable_retry: bool = True,
         langfuse_client: Langfuse | None = None,
         supports_vision: bool = False,
+        service_tier: str | None = None,
+        extra_request_params: ExtraRequestParams | None = None,
     ):
+        self._request_body_options = request_body_options(self.provider_type, service_tier, extra_request_params)
         self.client = openai.AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -298,6 +307,7 @@ class OpenAIProvider(LLMProvider):
                         messages=openai_messages,
                         tools=current_tools,
                         stream=False,
+                        **self._request_body_options,
                         **cache_kwargs,
                         **({"max_tokens": mt} if mt is not None else {}),
                         **({"temperature": temp} if temp is not None else {}),
@@ -379,7 +389,6 @@ class OpenAIProvider(LLMProvider):
 
         # Start Langfuse generation if available
         gen_obs = None
-        from agent_platform.browser.context import is_private_browser_run
         if self.langfuse_client and not is_private_browser_run():
             from agent_platform.observation import get_current_observation
             parent = get_current_observation()
@@ -415,6 +424,7 @@ class OpenAIProvider(LLMProvider):
                             tools=current_tools,
                             stream=True,
                             stream_options={"include_usage": True},
+                            **self._request_body_options,
                             **cache_kwargs,
                             **({"max_tokens": mt} if mt is not None else {}),
                             **({"temperature": temp} if temp is not None else {}),
@@ -432,7 +442,7 @@ class OpenAIProvider(LLMProvider):
                     stream = await _open_stream()
             except Exception as e:
                 llm_error_type = "timeout" if isinstance(e, openai.APITimeoutError) else "server_error"
-                logger.warning("LLM stream connection failed after retries (OpenAI)", model=self.model, error=str(e))
+                logger.warning("LLM stream connection failed after retries (OpenAI)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
                 if gen_obs:
                     gen_obs.update(level="ERROR", status_message=str(e))
                     gen_obs.end()
@@ -459,21 +469,21 @@ class OpenAIProvider(LLMProvider):
                         yield chunk
             except httpx.RemoteProtocolError as e:
                 llm_error_type = "connection"
-                logger.warning("LLM stream connection lost (OpenAI)", model=self.model, error=str(e))
+                logger.warning("LLM stream connection lost (OpenAI)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
                 if gen_obs:
                     gen_obs.update(level="ERROR", status_message=str(e))
                     gen_obs.end()
                 raise LLMStreamError(f"LLM 流式连接中断: {e}") from e
             except openai.APITimeoutError as e:
                 llm_error_type = "timeout"
-                logger.warning("LLM API timeout (OpenAI)", model=self.model, error=str(e))
+                logger.warning("LLM API timeout (OpenAI)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
                 if gen_obs:
                     gen_obs.update(level="ERROR", status_message=str(e))
                     gen_obs.end()
                 raise LLMStreamError(f"LLM API 超时: {e}") from e
             except openai.APIConnectionError as e:
                 llm_error_type = "connection"
-                logger.warning("LLM API connection error (OpenAI)", model=self.model, error=str(e))
+                logger.warning("LLM API connection error (OpenAI)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
                 if gen_obs:
                     gen_obs.update(level="ERROR", status_message=str(e))
                     gen_obs.end()
@@ -673,7 +683,9 @@ class AnthropicProvider(LLMProvider):
         enable_retry: bool = True,
         langfuse_client: Langfuse | None = None,
         supports_vision: bool = False,
+        extra_request_params: ExtraRequestParams | None = None,
     ):
+        self._request_body_options = request_body_options(self.provider_type, None, extra_request_params)
         self.client = anthropic.AsyncAnthropic(
             api_key=api_key,
             timeout=120.0,
@@ -709,6 +721,7 @@ class AnthropicProvider(LLMProvider):
                         messages=anthropic_messages,
                         tools=self._convert_tools(current_tools) if current_tools else None,
                         max_tokens=mt,
+                        **self._request_body_options,
                         **({"temperature": temp} if temp is not None else {}),
                     ),
                     tools, provider=self.provider_type, model=self.model,
@@ -782,7 +795,6 @@ class AnthropicProvider(LLMProvider):
 
         # Start Langfuse generation if available
         gen_obs = None
-        from agent_platform.browser.context import is_private_browser_run
         if self.langfuse_client and not is_private_browser_run():
             from agent_platform.observation import get_current_observation
             trace_system, trace_messages = system_content, anthropic_messages
@@ -817,6 +829,7 @@ class AnthropicProvider(LLMProvider):
                         messages=anthropic_messages,
                         tools=self._convert_tools(current_tools) if current_tools else None,
                         max_tokens=mt,
+                        **self._request_body_options,
                         **({"temperature": temp} if temp is not None else {}),
                     ),
                     tools, provider=self.provider_type, model=self.model,
@@ -832,7 +845,7 @@ class AnthropicProvider(LLMProvider):
                 stream_ctx = await _open_stream()
         except Exception as e:
             llm_error_type = "server_error"
-            logger.warning("LLM stream connection failed after retries (Anthropic)", model=self.model, error=str(e))
+            logger.warning("LLM stream connection failed after retries (Anthropic)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
             if gen_obs:
                 gen_obs.update(level="ERROR", status_message=str(e))
                 gen_obs.end()
@@ -868,21 +881,21 @@ class AnthropicProvider(LLMProvider):
                         yield chunk
         except httpx.RemoteProtocolError as e:
             llm_error_type = "connection"
-            logger.warning("LLM stream connection lost (Anthropic)", model=self.model, error=str(e))
+            logger.warning("LLM stream connection lost (Anthropic)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
             if gen_obs:
                 gen_obs.update(level="ERROR", status_message=str(e))
                 gen_obs.end()
             raise LLMStreamError(f"LLM 流式连接中断: {e}") from e
         except anthropic.APITimeoutError as e:
             llm_error_type = "timeout"
-            logger.warning("LLM API timeout (Anthropic)", model=self.model, error=str(e))
+            logger.warning("LLM API timeout (Anthropic)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
             if gen_obs:
                 gen_obs.update(level="ERROR", status_message=str(e))
                 gen_obs.end()
             raise LLMStreamError(f"LLM API 超时: {e}") from e
         except anthropic.APIConnectionError as e:
             llm_error_type = "connection"
-            logger.warning("LLM API connection error (Anthropic)", model=self.model, error=str(e))
+            logger.warning("LLM API connection error (Anthropic)", model=self.model, error=type(e).__name__ if is_private_browser_run() else str(e))
             if gen_obs:
                 gen_obs.update(level="ERROR", status_message=str(e))
                 gen_obs.end()
@@ -1328,6 +1341,8 @@ def create_provider(
     enable_retry: bool = True,
     langfuse_client: Langfuse | None = None,
     supports_vision: bool = False,
+    service_tier: str | None = None,
+    extra_request_params: ExtraRequestParams | None = None,
 ) -> LLMProvider:
     """Create an LLM provider instance.
 
@@ -1340,6 +1355,7 @@ def create_provider(
     """
     api_key = decrypt_secret(api_key)
     if provider == "anthropic":
+        validate_request_options(provider, service_tier, None)
         return AnthropicProvider(
             model=model,
             api_key=api_key or "",
@@ -1347,6 +1363,7 @@ def create_provider(
             enable_retry=enable_retry,
             langfuse_client=langfuse_client,
             supports_vision=supports_vision,
+            extra_request_params=extra_request_params,
         )
     if provider == "openai_responses":
         from agent_platform.llm.responses import OpenAIResponsesProvider
@@ -1362,4 +1379,6 @@ def create_provider(
         enable_retry=enable_retry,
         langfuse_client=langfuse_client,
         supports_vision=supports_vision,
+        service_tier=service_tier,
+        extra_request_params=extra_request_params,
     )

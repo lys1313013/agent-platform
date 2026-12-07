@@ -111,6 +111,8 @@ async def resolve_bubble_provider(db: AsyncSession, agent):
         base_url=model.provider.base_url,
         api_key=model.provider.api_key_encrypted,
         enable_retry=True,
+        service_tier=model.service_tier,
+        extra_request_params=model.extra_request_params,
     )
     return provider, model.model_name
 

@@ -142,10 +142,12 @@ async def test_provider_boundaries_keep_conversation_running(
     provider_cls, streaming, server_rejects, monkeypatch,
 ):
     monkeypatch.setattr("agent_platform.llm.client.get_recorder", Mock(return_value=Mock()))
-    provider = object.__new__(provider_cls)
-    provider.model = "test"
-    provider.default_temperature = provider.default_max_tokens = provider.langfuse_client = None
-    provider.enable_retry = False
+    connection = {"base_url": "https://example.test/v1"} if provider_cls is OpenAIProvider else {}
+    extras = {"top_p": 0.8}
+    provider = provider_cls(
+        model="test", api_key="test", enable_retry=False, extra_request_params=extras, **connection,
+    )
+    await provider.client.close()
     provider._parse_response = Mock(return_value=LLMResponse(content="ok"))
     source = [tool(schema={"properties": {"page": {"type": "integer", "minimum": "1"}}}),
               tool("invalid", {"type": "object", "minimum": "bad"}), tool("healthy")]
@@ -154,6 +156,7 @@ async def test_provider_boundaries_keep_conversation_running(
     closed = []
 
     def request(kwargs):
+        assert kwargs["extra_body"] == extras
         calls.append(deepcopy(kwargs["tools"]))
         if server_rejects and len(calls) == 1:
             raise rejection(cls=(openai.BadRequestError if provider_cls is OpenAIProvider

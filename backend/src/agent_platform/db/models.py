@@ -392,6 +392,11 @@ class LLMModel(Base):
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False, comment="显示名称")
     model_name: Mapped[str] = mapped_column(String(256), nullable=False, comment="模型标识符")
+    service_tier: Mapped[str | None] = mapped_column(String(32), comment="上游请求服务档位")
+    extra_request_params: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"),
+        comment="上游请求体额外参数",
+    )
     is_multimodal: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", comment="是否为多模态模型(支持图片输入)",
     )

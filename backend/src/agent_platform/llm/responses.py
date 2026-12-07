@@ -155,13 +155,14 @@ class OpenAIResponsesProvider(OpenAIProvider):
 
     async def _request(self, params, tools, metrics: _CallMetrics, *, stream: bool):
         async def send(current_tools: list[dict] | None):
+            options = {**params, **self._request_body_options}
             if current_tools:
                 functions = [
                     {"type": "function", "strict": False, **tool["function"]}
                     for tool in current_tools
                 ]
-                return await self.client.responses.create(stream=stream, tools=functions, **params)
-            return await self.client.responses.create(stream=stream, **params)
+                return await self.client.responses.create(stream=stream, tools=functions, **options)
+            return await self.client.responses.create(stream=stream, **options)
 
         async def attempt():
             metrics.attempts += 1

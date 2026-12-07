@@ -80,10 +80,10 @@ async def test_parallel_openai_calls_keep_arguments_and_identity(grouped, quiet_
 
 
 async def test_openai_transport_forwards_all_same_event_deltas(quiet_observers):
-    provider = object.__new__(OpenAIProvider)
-    provider.model = "test"
-    provider.default_temperature = provider.default_max_tokens = provider.langfuse_client = None
-    provider.enable_retry = False
+    provider = OpenAIProvider(
+        model="test", base_url="https://example.test/v1", api_key="test", enable_retry=False,
+    )
+    await provider.client.close()
 
     async def sdk_stream():
         yield event([call(0, "first", '{}'), call(1, "second", '{}')],

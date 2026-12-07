@@ -98,6 +98,8 @@ async def create_default_provider_for_user(user_id: UUID, temperature: float | N
         base_url=model.provider.base_url,
         api_key=model.provider.api_key_encrypted,
         temperature=temperature,
+        service_tier=model.service_tier,
+        extra_request_params=model.extra_request_params,
     )
 
 
