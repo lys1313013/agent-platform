@@ -1,6 +1,6 @@
 # API 参考
 
-> 由后端路由代码生成，共 224 个端点。路径为装饰器声明值，实际挂载以 `interface/api.py` 为准；完整 Schema 见运行中的 `/docs`。
+> 本页列出 236 个端点。实际挂载以 `interface/api.py` 为准，完整 HTTP Schema 见运行中的 `/docs`。
 
 管理界面写入时可以携带 `X-Expected-User-ID` 和 `X-Expected-Tenant-ID`。服务端发现账号或管理租户与页面预期不符时返回 409。执行已有对象时，仍按对象所属租户校验权限。
 
@@ -83,7 +83,7 @@
 | POST | `/api/chat/runs/{run_id}/resume` | `resume_chat_run` |  |
 | POST | `/api/chat/runs/{run_id}/stop` | `stop_chat_run` |  |
 | GET | `/api/chat/sessions/{session_id}/run` | `latest_chat_run` |  |
-| POST | `/api/chat/stream` | `chat_stream` | Streaming chat via Server-Sent Events. |
+| POST | `/api/chat/stream` | `chat_stream` | 通过 SSE 执行聊天。新一轮可传 `cloud_browser_session_id` 绑定已预留会话，与 `browser_grant_id` 互斥。绑定云浏览器要求传 `session_id`，且不可同时传 `resume_run_id`。 |
 
 ## interface/routes/commands.py（1）
 
@@ -392,3 +392,32 @@
 | POST | `/api/local-browser/pairings` | `pair` |  |
 | POST | `/api/local-browser/sessions/{session_id}/confirm-cleanup` | `confirm_cleanup` |  |
 | POST | `/api/local-browser/sessions/{session_id}/stop` | `stop` |  |
+
+## cloud_browser/routes.py（7）
+
+| 方法 | 路径 | 函数 | 说明 |
+|---|---|---|---|
+| POST | `/api/cloud-browser/chats/{chat_id}/open` | `open_browser` | 提交 `request_id`，打开可直接手动操作的 Chromium 或连接当前实例。返回会话、控制权限及 `standalone`。尚未发送消息时也可使用。 |
+| POST | `/api/cloud-browser/sessions` | `create_session` | 为绑定智能体的聊天预留会话。提交 `chat_session_id`、`request_id`，默认使用当前用户在执行租户下的固定身份。兼容显式持久 `profile_id`。省略 `origins` 时默认 `["*"]`，访问受节点出口规则约束。同一请求可幂等重试。 |
+| GET | `/api/cloud-browser/chats/{chat_id}/session` | `current_session` | 读取活动会话及其控制代次和可用操作。无活动会话时返回最新关闭的会话，无历史记录时返回 `null`。 |
+| POST | `/api/cloud-browser/sessions/{session_id}/origins` | `update_origins` | 为受来源限制的会话补充访问范围，由用户确认并提交 `origins`。 |
+| POST | `/api/cloud-browser/sessions/{session_id}/takeover` | `take_control` | 发起或认领人工接管，提交 `request_id` 和 `expected_epoch`。 |
+| POST | `/api/cloud-browser/sessions/{session_id}/handoffs/{handoff_id}/return` | `resume_agent` | 交还给智能体并启动后续 ChatRun。提交 `request_id`、`expected_epoch`，如需人工核对外部操作结果，再提交 `result_reviewed: true`。 |
+| POST | `/api/cloud-browser/sessions/{session_id}/stop` | `stop_session` | 幂等停止会话并触发清理。 |
+
+## cloud_browser/viewer.py（2）
+
+| 方法 | 路径 | 函数 | 说明 |
+|---|---|---|---|
+| POST | `/api/cloud-browser/sessions/{session_id}/streams` | `create_stream` | 提交 `role`（`view` 或 `control`）及可选 `control_epoch`。返回同源连接 `path` 并设置仅该路径可用的 20 秒一次性 HttpOnly Cookie。 |
+| WebSocket | `/api/cloud-browser/streams/{stream_id}` | `stream` | 使用返回的路径发起同源握手，携带 Cookie 和 `binary` 子协议。服务端按 Origin 和 Cookie 原子消费票据，校验所属用户及执行租户权限、角色和控制代次后转发二进制 RFB。 |
+
+Cookie 使用 `SameSite=Strict`，HTTPS 下启用 `Secure`。远程连接使用 HTTPS/WSS，回环地址可用 HTTP/WS 联调。`view` 仅用于智能体控制状态，`control` 仅用于人工接管状态。断线后重新申请票据。同一会话最多有一个控制连接，权限或控制代次变化后会撤销旧连接。
+
+## cloud_browser/profile_routes.py（3）
+
+| 方法 | 路径 | 函数 | 说明 |
+|---|---|---|---|
+| GET | `/api/cloud-browser/profiles` | `list_profiles` | 返回当前管理租户下本人可见的浏览器身份及 `persistence_available`。 |
+| POST | `/api/cloud-browser/profiles` | `create_profile` | 提交 `name` 创建保存的浏览器身份，成功时返回 201。 |
+| DELETE | `/api/cloud-browser/profiles/{profile_id}` | `delete_profile` | 撤销身份使用权，停止关联会话并清理节点数据，完成后返回 204。 |
