@@ -1,0 +1,337 @@
+diff --git a/lib/commands/stage/download.js b/lib/commands/stage/download.js
+--- a/lib/commands/stage/download.js
++++ b/lib/commands/stage/download.js
+@@ -45,21 +45,14 @@
+
+   async #readManifestFromTarball (tarballData) {
+     let manifestJson
+-    const stream = tar.t({
+-      onentry (entry) {
++    await tar.list({
++      input: tarballData,
++      async onEntry (entry) {
+         if (entry.path === 'package/package.json') {
+-          const chunks = []
+-          entry.on('data', c => chunks.push(c))
+-          entry.on('end', () => {
+-            manifestJson = JSON.parse(Buffer.concat(chunks).toString())
+-          })
+-        } else {
+-          entry.resume()
++          manifestJson = JSON.parse(await entry.text())
+         }
+       },
+     })
+-    // node-tar uses Minipass which processes synchronously on .end()
+-    stream.end(tarballData)
+     if (!manifestJson) {
+       throw new Error('Could not read package.json from tarball')
+     }
+diff --git a/lib/utils/tar.js b/lib/utils/tar.js
+--- a/lib/utils/tar.js
++++ b/lib/utils/tar.js
+@@ -54,8 +54,9 @@
+   let totalEntrySize = 0
+
+   // reads contents of tarball
+-  const stream = tar.t({
+-    onentry (entry) {
++  await tar.list({
++    input: tarball,
++    onEntry (entry) {
+       totalEntries++
+       totalEntrySize += entry.size
+       const p = entry.path
+@@ -70,7 +71,6 @@
+       })
+     },
+   })
+-  stream.end(tarball)
+
+   const integrity = ssri.fromData(tarball, {
+     algorithms: ['sha1', 'sha512'],
+diff --git a/node_modules/libnpmdiff/lib/tarball.js b/node_modules/libnpmdiff/lib/tarball.js
+--- a/node_modules/libnpmdiff/lib/tarball.js
++++ b/node_modules/libnpmdiff/lib/tarball.js
+@@ -1,4 +1,5 @@
+ const { relative } = require('node:path')
++const { buffer } = require('node:stream/consumers')
+
+ const Arborist = require('@npmcli/arborist')
+ const npa = require('npm-package-arg')
+@@ -15,7 +16,7 @@
+       files.map(file => relative(manifest._resolved, file))
+     )
+     .then(files =>
+-      tar.c(tarCreateOptions(manifest), files).concat()
++      buffer(tar.create(tarCreateOptions(manifest), files))
+     )
+
+ const tarball = (manifest, opts) => {
+diff --git a/node_modules/libnpmdiff/lib/untar.js b/node_modules/libnpmdiff/lib/untar.js
+--- a/node_modules/libnpmdiff/lib/untar.js
++++ b/node_modules/libnpmdiff/lib/untar.js
+@@ -8,7 +8,8 @@
+ // files and refs are mutating params
+ // filterFiles, item, prefix and opts are read-only options
+ const untar = ({ files, refs }, { filterFiles, item, prefix }) => {
+-  tar.list({
++  return tar.list({
++    input: item,
+     filter: (path, entry) => {
+       const fileMatch = () =>
+         (!filterFiles.length ||
+@@ -27,37 +28,20 @@
+           normalizeMatch(path).startsWith(normalizeMatch(f)) ||
+           normalizeMatch(path).startsWith(`package/${normalizeMatch(f)}`))
+
+-      if (
+-        entry.type === 'File' &&
+-        (fileMatch() || folderMatch())
+-      ) {
+-        const key = path.replace(/^[^/]+\/?/, '')
+-        files.add(key)
+-
+-        // should skip reading file when using --name-only option
+-        let content
+-        try {
+-          content = entry.concat()
+-        } catch (e) {
+-          /* istanbul ignore next */
+-          throw Object.assign(
+-            new Error('failed to read files'),
+-            { code: 'EDIFFUNTAR' }
+-          )
+-        }
+-
+-        refs.set(`${prefix}${key}`, {
+-          content,
+-          mode: `100${entry.mode.toString(8)}`,
+-        })
+-        return true
++      return entry.type === 'File' && (fileMatch() || folderMatch())
++    },
++    async onEntry (entry) {
++      const key = entry.path.replace(/^[^/]+\/?/, '')
++      files.add(key)
++      let content
++      try {
++        content = Buffer.from(await entry.arrayBuffer()).toString('utf8')
++      } catch (cause) {
++        throw Object.assign(new Error('failed to read files', { cause }), { code: 'EDIFFUNTAR' })
+       }
++      refs.set(`${prefix}${key}`, { content, mode: `100${entry.mode.toString(8)}` })
+     },
+   })
+-    .on('error', /* istanbul ignore next */ e => {
+-      throw e
+-    })
+-    .end(item)
+ }
+
+ const readTarballs = async (tarballs, opts = {}) => {
+@@ -68,7 +52,7 @@
+   const filterFiles = opts.diffFiles || []
+
+   for (const i of arr) {
+-    untar({
++    await untar({
+       files,
+       refs,
+     }, {
+@@ -78,15 +62,6 @@
+     })
+   }
+
+-  // await to read all content from included files
+-  // TODO this feels like it could be one in one pass instead of three (values, map, forEach)
+-  const allRefs = [...refs.values()]
+-  const contents = await Promise.all(allRefs.map(async ref => ref.content))
+-
+-  contents.forEach((content, index) => {
+-    allRefs[index].content = content.toString('utf8')
+-  })
+-
+   return {
+     files,
+     refs,
+diff --git a/node_modules/libnpmdiff/package.json b/node_modules/libnpmdiff/package.json
+--- a/node_modules/libnpmdiff/package.json
++++ b/node_modules/libnpmdiff/package.json
+@@ -54,7 +54,7 @@
+     "minimatch": "^10.0.3",
+     "npm-package-arg": "^13.0.0",
+     "pacote": "^21.0.2",
+-    "tar": "^7.5.1"
++    "tar": "^8.1.4"
+   },
+   "templateOSS": {
+     "//@npmcli/template-oss": "This file is partially managed by @npmcli/template-oss. Edits may be overwritten.",
+diff --git a/node_modules/node-gyp/lib/install.js b/node_modules/node-gyp/lib/install.js
+--- a/node_modules/node-gyp/lib/install.js
++++ b/node_modules/node-gyp/lib/install.js
+@@ -5,7 +5,7 @@
+ const { backOff } = require('exponential-backoff')
+ const tar = require('tar')
+ const path = require('path')
+-const { Transform, promises: { pipeline } } = require('stream')
++const { Transform, promises: { finished, pipeline } } = require('stream')
+ const crypto = require('crypto')
+ const log = require('./log')
+ const semver = require('semver')
+@@ -231,12 +231,17 @@
+                 contentShasums[filename] = checksum
+                 log.verbose('content checksum', filename, checksum)
+               }),
+-              tar.extract({
+-                strip: 1,
+-                cwd: tarExtractDir,
+-                filter: isValid,
+-                onwarn
+-              })
++              async input => {
++                await tar.extract({
++                  input: input.iterator({ destroyOnReturn: false }),
++                  strip: 1,
++                  cwd: tarExtractDir,
++                  filter: isValid,
++                  onwarn
++                })
++                // Finish hashing the whole download, even if tar reached its end first.
++                await finished(input.resume(), { cleanup: true })
++              }
+             )
+           } catch (err) {
+           // something went wrong downloading the tarball?
+diff --git a/node_modules/node-gyp/package.json b/node_modules/node-gyp/package.json
+--- a/node_modules/node-gyp/package.json
++++ b/node_modules/node-gyp/package.json
+@@ -28,7 +28,7 @@
+     "nopt": "^9.0.0",
+     "proc-log": "^6.0.0",
+     "semver": "^7.3.5",
+-    "tar": "^7.5.4",
++    "tar": "^8.1.4",
+     "tinyglobby": "^0.2.12",
+     "undici": "^6.25.0",
+     "which": "^6.0.0"
+diff --git a/node_modules/pacote/lib/dir.js b/node_modules/pacote/lib/dir.js
+--- a/node_modules/pacote/lib/dir.js
++++ b/node_modules/pacote/lib/dir.js
+@@ -1,4 +1,5 @@
+ const { resolve } = require('node:path')
++const { Readable } = require('node:stream')
+ const packlist = require('npm-packlist')
+ const runScript = require('@npmcli/run-script')
+ const tar = require('tar')
+@@ -78,7 +79,7 @@
+         }
+         return packlist(this.tree, { path: this.resolved, prefix, workspaces })
+       })
+-      .then(files => tar.c(tarCreateOptions(this.package), files)
++      .then(files => Readable.fromWeb(tar.create({ ...tarCreateOptions(this.package), strict: true }, files))
+         .on('error', er => stream.emit('error', er)).pipe(stream))
+       .catch(er => stream.emit('error', er))
+     return stream
+diff --git a/node_modules/pacote/lib/fetcher.js b/node_modules/pacote/lib/fetcher.js
+--- a/node_modules/pacote/lib/fetcher.js
++++ b/node_modules/pacote/lib/fetcher.js
+@@ -5,6 +5,8 @@
+
+ const { basename, dirname } = require('node:path')
+ const { rm, mkdir } = require('node:fs/promises')
++const { PassThrough } = require('node:stream')
++const { finished, pipeline } = require('node:stream/promises')
+ const PackageJson = require('@npmcli/package-json')
+ const cacache = require('cacache')
+ const fsm = require('fs-minipass')
+@@ -381,28 +383,26 @@
+     return this.#toFile(dest)
+   }
+
+-  #extract (dest, tarball) {
+-    const extractor = tar.x(this.#tarxOptions({ cwd: dest }))
+-    const p = new Promise((resolve, reject) => {
+-      extractor.on('end', () => {
+-        resolve({
+-          resolved: this.resolved,
+-          integrity: this.integrity && String(this.integrity),
+-          from: this.from,
++  async #extract (dest, tarball) {
++    try {
++      // Keep the integrity stream connected until EOF, including any gzip trailer.
++      await pipeline(tarball, new PassThrough(), async input => {
++        await tar.extract({
++          ...this.#tarxOptions({ cwd: dest }),
++          input: input.iterator({ destroyOnReturn: false }),
+         })
++        await finished(input.resume(), { cleanup: true })
+       })
+-
+-      extractor.on('error', er => {
+-        log.warn('tar', er.message)
+-        log.silly('tar', er)
+-        reject(er)
+-      })
+-
+-      tarball.on('error', er => reject(er))
+-    })
+-
+-    tarball.pipe(extractor)
+-    return p
++    } catch (er) {
++      log.warn('tar', er.message)
++      log.silly('tar', er)
++      throw er
++    }
++    return {
++      resolved: this.resolved,
++      integrity: this.integrity && String(this.integrity),
++      from: this.from,
++    }
+   }
+
+   // always ensure that entries are at least as permissive as our configured
+diff --git a/node_modules/pacote/lib/util/tar-create-options.js b/node_modules/pacote/lib/util/tar-create-options.js
+--- a/node_modules/pacote/lib/util/tar-create-options.js
++++ b/node_modules/pacote/lib/util/tar-create-options.js
+@@ -16,11 +16,11 @@
+   // Note that npm-packlist is already filtering out
+   // anything that is not a regular file, ignored by
+   // .npmignore or package.json "files", etc.
+-  filter: (path, stat) => {
+-    if (isPackageBin(manifest, path)) {
+-      stat.mode |= 0o111
++  onWriteEntry: (entry) => {
++    // tar adds the package prefix after this hook.
++    if (isPackageBin(manifest, 'package/' + entry.path)) {
++      entry.mode |= 0o111
+     }
+-    return true
+   },
+
+   // Provide a specific date in the 1980s for the benefit of zip,
+diff --git a/node_modules/pacote/package.json b/node_modules/pacote/package.json
+--- a/node_modules/pacote/package.json
++++ b/node_modules/pacote/package.json
+@@ -62,7 +62,7 @@
+     "proc-log": "^6.0.0",
+     "sigstore": "^4.0.0",
+     "ssri": "^13.0.0",
+-    "tar": "^7.4.3"
++    "tar": "^8.1.4"
+   },
+   "engines": {
+     "node": "^20.17.0 || >=22.9.0"
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -110,7 +110,7 @@
+     "spdx-expression-parse": "^4.0.0",
+     "ssri": "^13.0.1",
+     "supports-color": "^10.2.2",
+-    "tar": "^7.5.22",
++    "tar": "^8.1.4",
+     "text-table": "~0.2.0",
+     "tiny-relative-date": "^2.0.2",
+     "treeverse": "^3.0.0",
