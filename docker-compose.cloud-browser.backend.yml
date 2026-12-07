@@ -1,0 +1,17 @@
+# Opt in after starting docker-compose.cloud-browser.yml on the same Docker daemon.
+# docker compose -f docker-compose.yml -f docker-compose.cloud-browser.backend.yml up -d
+services:
+  backend:
+    environment:
+      CLOUD_BROWSER_ENABLED: "true"
+      FORWARDED_ALLOW_IPS: ${CLOUD_BROWSER_TRUSTED_PROXY_IPS:-127.0.0.1}
+      CLOUD_BROWSER_NODE_URL: http://cloud-browser-node:8795
+      CLOUD_BROWSER_NODE_TOKEN: ${CLOUD_BROWSER_NODE_TOKEN:?Use the same independent token as the cloud browser node}
+    networks:
+      - app-network
+      - infra-network
+      - cloud-browser-control
+networks:
+  cloud-browser-control:
+    external: true
+    name: ${CLOUD_BROWSER_CONTROL_NETWORK:-aio-cloud-browser-control}

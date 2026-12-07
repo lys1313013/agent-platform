@@ -61,7 +61,9 @@ def create_tool_executor(sandbox_mgr) -> ToolExecutor:
         permission = "write" if name in {SEND_FILE_TOOL_NAME, CRON_RESPOND_TOOL_NAME, NOTIFY_CHANNEL_TOOL_NAME} else "dangerous"
         executor.register_direct_handler(name, handler, permission_level=permission)
     from agent_platform.browser.tools import register as register_browser_tools
+    from agent_platform.cloud_browser.tools import register as register_cloud_browser_tools
     register_browser_tools(executor)
+    register_cloud_browser_tools(executor)
     web_tools.register_handlers(executor)
     ensure_pet_tools_registered(executor)
     return executor

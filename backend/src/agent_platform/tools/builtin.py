@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent_platform.browser.context import BROWSER_TOOL_NAMES
 from agent_platform.portrait.service import PortraitUpdate
 from agent_platform.skills.mutations import CreateSkillInput, UpdateSkillInput
 from agent_platform.tools.document_tools import DOCUMENT_TOOLS
@@ -1418,4 +1419,4 @@ def _collect_builtin_names() -> frozenset[str]:
 
 #: Every built-in tool name, including document and frontend tools. Remote and
 #: MCP servers must not register a tool under one of these names.
-BUILTIN_TOOL_NAMES: frozenset[str] = _collect_builtin_names()
+BUILTIN_TOOL_NAMES: frozenset[str] = _collect_builtin_names() | BROWSER_TOOL_NAMES

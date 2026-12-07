@@ -1,5 +1,6 @@
 """Real PostgreSQL checks for new, upgraded and legacy-bootstrap schemas."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +22,11 @@ RLS_TABLES = (
     "memory_changes",
     "memory_versions",
     "memory_organize_plans",
+    "cloud_browser_sessions",
+    "cloud_browser_run_grants",
+    "cloud_browser_commands",
+    "cloud_browser_handoffs",
+    "cloud_browser_profiles",
 )
 
 
@@ -115,7 +121,29 @@ async def test_rls_is_enforced_for_non_owner_role(engine, bootstrap):
                 await conn.run_sync(migrate)
             users = [uuid4(), uuid4()]
             for user_id in users:
+                browser_id, run_id, tenant_id = uuid4(), uuid4(), uuid4()
+                expires_at = datetime.now(UTC)
                 rows = {
+                    "cloud_browser_sessions": {
+                        "id": browser_id, "user_id": user_id, "tenant_id": tenant_id,
+                        "agent_id": uuid4(), "chat_session_id": uuid4(), "request_id": uuid4(),
+                        "request_digest": "test", "origins": ["*"], "status": "ready",
+                        "control": "agent", "control_epoch": 1, "expires_at": expires_at,
+                    },
+                    "cloud_browser_run_grants": {
+                        "run_id": run_id, "session_id": browser_id, "user_id": user_id,
+                        "tenant_id": tenant_id, "expires_at": expires_at,
+                    },
+                    "cloud_browser_commands": {
+                        "session_id": browser_id, "request_id": "test", "user_id": user_id,
+                        "run_id": run_id, "epoch": 1, "operation": "observe", "digest": "test",
+                        "state": "succeeded",
+                    },
+                    "cloud_browser_handoffs": {
+                        "session_id": browser_id, "user_id": user_id, "source_run_id": run_id,
+                        "epoch": 2, "reason": "test", "expires_at": expires_at,
+                    },
+                    "cloud_browser_profiles": {"user_id": user_id, "tenant_id": tenant_id, "name": "Test"},
                     "chat_runs": {
                         "session_id": uuid4(),
                         "user_id": user_id,

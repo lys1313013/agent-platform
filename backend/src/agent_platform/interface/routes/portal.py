@@ -31,6 +31,7 @@ class PortalAgentOut(BaseModel):
     welcome_message: str | None = None
     starter_prompts: list[dict] | None = None
     local_browser_enabled: bool = False
+    cloud_browser_enabled: bool = False
 
 
 def _portal_visible_to(user):
@@ -41,6 +42,8 @@ def _portal_visible_to(user):
 
 
 def _to_portal_out(agent: Agent) -> PortalAgentOut:
+    from agent_platform.cloud_browser.runtime import get_runtime
+
     return PortalAgentOut(
         id=agent.id,
         name=agent.name,
@@ -49,6 +52,7 @@ def _to_portal_out(agent: Agent) -> PortalAgentOut:
         welcome_message=agent.welcome_message,
         starter_prompts=agent.starter_prompts,
         local_browser_enabled="local_browser_open" in (agent.enabled_tools or []),
+        cloud_browser_enabled=get_runtime().enabled and "cloud_browser_open" in (agent.enabled_tools or []),
     )
 
 

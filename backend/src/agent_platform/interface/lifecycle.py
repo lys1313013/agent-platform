@@ -17,6 +17,7 @@ from agent_platform.channels.connection_manager import (
     set_global_channel_manager,
 )
 from agent_platform.channels.feishu.webhook_transport import build_webhook_router
+from agent_platform.cloud_browser.lifecycle import start_maintenance
 from agent_platform.core.chat import background_tasks
 from agent_platform.core.chat_runs import shutdown as shutdown_chat_runs
 from agent_platform.core.config import settings
@@ -243,6 +244,7 @@ async def lifespan(app: FastAPI):
         own(runs, "background_tasks", shutdown_background_tasks)
         own(runs, "rooms", shutdown_rooms)
         own(runs, "chat_runs", shutdown_chat_runs)
+        own(runs, "cloud_browser", start_maintenance(app))
         own(runs, "task_event_broker", broker.shutdown)
         if consumers_enabled:
             await start_scheduler(app, factory, executor, ingress)

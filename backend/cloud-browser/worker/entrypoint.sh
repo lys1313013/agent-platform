@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+umask 077
+: "${CLOUD_BROWSER_WORKER_TOKEN:?Missing worker token}"
+: "${CLOUD_BROWSER_PROXY:?Missing managed browser egress proxy}"
+export XAUTHORITY="$HOME/.Xauthority"
+touch "$XAUTHORITY"
+xauth add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(python -c 'import secrets; print(secrets.token_hex(16))')"
+Xtigervnc "$DISPLAY" -auth "$XAUTHORITY" -geometry 1280x800 -depth 24 -nolisten tcp -rfbport -1 &
+for i in $(seq 1 100); do
+    if xdpyinfo >/dev/null 2>&1; then break; fi
+    sleep 0.1
+done
+xdpyinfo >/dev/null
+openbox --config-file /app/openbox-rc.xml &
+X0tigervnc -display "$DISPLAY" -localhost -rfbport 5901 -SecurityTypes None \
+    -AcceptKeyEvents=0 -AcceptPointerEvents=0 -AcceptSetDesktopSize=0 -AlwaysShared -FrameRate 20 &
+exec uvicorn worker:app --host 0.0.0.0 --port 8765 --no-access-log --ws-max-size 131072

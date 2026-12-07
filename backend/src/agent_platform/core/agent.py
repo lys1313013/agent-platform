@@ -14,6 +14,11 @@ from uuid import UUID, uuid4
 import structlog
 from sqlalchemy import select
 
+from agent_platform.browser.context import (
+    BrowserHandoff,
+    is_private_browser_run,
+    is_private_browser_tool,
+)
 from agent_platform.core.agent_events import (
     AgentEvent,
     ControlEvent,
@@ -372,7 +377,7 @@ class AgentLoop:
                 async with aclosing(events):
                     async for event in events:
                         yield event
-            except (asyncio.CancelledError, GeneratorExit):
+            except (asyncio.CancelledError, GeneratorExit, BrowserHandoff):
                 self.finalize_trace_error(status="interrupted")
                 raise
             except Exception as error:
@@ -567,7 +572,8 @@ class AgentLoop:
             )
 
             for tc in step.tool_calls:
-                yield ToolCallEvent(tc.id, tc.name, {"private": True} if tc.name.startswith("local_browser_") else tc.arguments)
+                hide_arguments = is_private_browser_run() or is_private_browser_tool(tc.name)
+                yield ToolCallEvent(tc.id, tc.name, {"private": True} if hide_arguments else tc.arguments)
 
             # Append assistant message with tool calls (required by both OpenAI and Anthropic)
             messages.append(
@@ -869,7 +875,7 @@ class AgentLoop:
         executable_calls = []
         for tc in step.tool_calls:
             previous = cached.get(call_key(tc.name, tc.arguments))
-            if (previous and tc.name != "view_image" and not tc.name.startswith("local_browser_")
+            if (previous and tc.name != "view_image" and not is_private_browser_run() and not is_private_browser_tool(tc.name)
                     and (self.allowed_tools is None or tc.name in self.allowed_tools)):
                 # Continue from a recorded result, never re-submit the same
                 # completed external operation just because the worker restarted.
@@ -900,7 +906,7 @@ class AgentLoop:
                         "mode": "approve",
                         "options": [{"id": "execute", "label": f"执行 {tc.name}"}],
                         "context": {"risk_level": "high", "tool_name": tc.name,
-                                    "tool_arguments": tc.arguments if not tc.name.startswith("local_browser_") else {"private": True}},
+                                    "tool_arguments": tc.arguments if not is_private_browser_tool(tc.name) else {"private": True}},
                     })
                     async with aclosing(self._run_ask_user_flow(question, ctx)) as approvals:
                         async for event in approvals:
@@ -1073,7 +1079,7 @@ class AgentLoop:
                     tool_name=tc.name,
                     tool_call_id=tc.id,
                 )
-                if tc.name.startswith("local_browser_"):
+                if is_private_browser_tool(tc.name):
                     task = asyncio.create_task(self._execute_tool_traced(tc, ctx))
                     try:
                         while not task.done():
@@ -1092,8 +1098,12 @@ class AgentLoop:
 
                 status = "ok" if result.success else "err"
                 output_preview = result.output if result.success else (result.error or "")[:50000]
-                if tc.name.startswith("local_browser_"):
-                    output_preview = "本地浏览器操作完成" if result.success else "本地浏览器操作未完成，请检查授权和任务状态"
+                if is_private_browser_tool(tc.name):
+                    browser_label = "本地浏览器" if tc.name.startswith("local_browser_") else "云浏览器"
+                    output_preview = (
+                        f"{browser_label}操作完成" if result.success
+                        else f"{browser_label}操作未完成，请检查授权和任务状态"
+                    )
                 logger.debug(
                     "agent_loop_tool_result",
                     session_id=str(session_id),
@@ -1254,7 +1264,7 @@ class AgentLoop:
 
     def _is_parallel_read(self, tc: ToolCall) -> bool:
         """Read-only tools with no interactive channel can run concurrently."""
-        if tc.name == "AskUserQuestion" or tc.name.startswith("local_browser_"):
+        if tc.name == "AskUserQuestion" or is_private_browser_tool(tc.name):
             return False
         tool = self.tool_executor.registry.get(tc.name)
         return (
@@ -1277,7 +1287,7 @@ class AgentLoop:
         ctx: ToolContext,
     ):
         """Execute a tool with Langfuse tracing."""
-        if tc.name in {"view_image", "local_browser_screenshot"} and not getattr(self.provider, "supports_vision", False):
+        if tc.name in {"view_image", "local_browser_screenshot", "cloud_browser_screenshot"} and not getattr(self.provider, "supports_vision", False):
             return ToolResult(
                 tool_call_id=tc.id, name=tc.name, arguments=tc.arguments, output="",
                 success=False,
@@ -1287,7 +1297,7 @@ class AgentLoop:
         lf_client = get_langfuse_client()
 
         tool_obs = None
-        if parent and lf_client:
+        if parent and lf_client and not is_private_browser_run() and not is_private_browser_tool(tc.name):
             tool_obs = parent.start_observation(
                 name=tc.name,
                 as_type="tool",
@@ -1365,7 +1375,7 @@ class AgentLoop:
         """Whether a tool result may carry attacker-controlled instructions."""
         if tool_name in {"web_fetch", "web_search", "ui_read_screen", "ui_screenshot"}:
             return True
-        if tool_name.startswith("local_browser_"):
+        if is_private_browser_tool(tool_name):
             return True
         mcp = getattr(self.tool_executor, "mcp_manager", None)
         if mcp is not None and mcp.is_mcp_tool(tool_name) is True:

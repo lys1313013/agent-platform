@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 import structlog
 
+from agent_platform.browser.context import BrowserHandoff, is_private_browser_tool
 from agent_platform.core.config import settings
 from agent_platform.db.sanitize import sanitize_pg_text
 from agent_platform.hooks import get_hook_manager
@@ -243,7 +244,7 @@ class ToolExecutor:
                 self.skill_execution_evidence.pop(next(iter(self.skill_execution_evidence)))
         if result.success and tool_name in {"write_file", "edit_file", "run_shell", "run_code"}:
             self._invalidate_file_meta(str(workspace_id or user_id))
-        if result.success and not tool_name.startswith("local_browser_"):
+        if result.success and not is_private_browser_tool(tool_name):
             await self._prepare_output(result, user_id, session_id, workspace_id, workspace_slug)
         result.duration_ms = (time.monotonic() - t_start) * 1000
         self._record_tool_call(result, user_id, session_id, span_id=span_id)
@@ -448,6 +449,8 @@ class ToolExecutor:
                 duration_ms=(time.monotonic() - t_start) * 1000,
             )
 
+        except BrowserHandoff:
+            raise
         except SecurityError as e:
             return ToolResult(
                 tool_call_id=tool_call_id,

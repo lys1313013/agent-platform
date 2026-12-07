@@ -191,6 +191,7 @@ def filter_tools_by_agent(
     delegation_depth: int = 0,
     extra_blacklist: set[str] | None = None,
     allow_local_browser: bool = False,
+    allow_cloud_browser: bool = False,
 ) -> tuple[list, list]:
     """Filter tools based on agent's enabled_tools, delegation depth, and blacklist.
 
@@ -202,11 +203,13 @@ def filter_tools_by_agent(
 
     all_tools = visible_registry_tools(tool_executor, getattr(agent, "tenant_id", None))
     blacklist = set(extra_blacklist or ())
-    from agent_platform.browser.tools import NAMES
-    if not allow_local_browser or delegation_depth > 0:
-        blacklist.update(NAMES)
-    elif not agent or not agent.enabled_tools:
-        blacklist.update(NAMES)
+    from agent_platform.browser.tools import NAMES as LOCAL_BROWSER_TOOLS
+    from agent_platform.cloud_browser.tools import NAMES as CLOUD_BROWSER_TOOLS
+    browser_enabled = delegation_depth == 0 and agent and agent.enabled_tools
+    if not browser_enabled or not allow_local_browser:
+        blacklist.update(LOCAL_BROWSER_TOOLS)
+    if not browser_enabled or not allow_cloud_browser:
+        blacklist.update(CLOUD_BROWSER_TOOLS)
 
     if agent and agent.enabled_tools:
         enabled_set = set(agent.enabled_tools)

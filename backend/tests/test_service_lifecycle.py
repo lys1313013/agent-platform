@@ -100,7 +100,10 @@ async def test_local_api_skips_shared_consumers(services, monkeypatch):
     monkeypatch.setenv("BACKGROUND_CONSUMERS_ENABLED", "false")
     monkeypatch.setattr(lifecycle.settings, "server", type(lifecycle.settings.server)())
     graph = Mock()
+    browser_shutdown = AsyncMock()
+    browser = Mock(return_value=browser_shutdown)
     monkeypatch.setattr(lifecycle, "start_graph_workers", graph)
+    monkeypatch.setattr(lifecycle, "start_maintenance", browser)
 
     async with lifecycle.lifespan(services.app):
         assert scheduler_module.get_global_scheduler() is None
@@ -113,6 +116,8 @@ async def test_local_api_skips_shared_consumers(services, monkeypatch):
         assert "remote.start" in services.calls
 
     graph.assert_not_called()
+    browser.assert_called_once_with(services.app)
+    browser_shutdown.assert_awaited_once_with()
     assert {"mcp.start", "mcp.reconnect.start", "scheduler.start", "channels.start"}.isdisjoint(services.calls)
     assert closed(services)[-1] == "database.close"
 

@@ -48,7 +48,7 @@ REGISTRY = [
     (
         AgentOut, Agent,
         {"model_name", "skill_ids", "knowledge_base_ids", "graph_knowledge_base_ids",
-         "parent_ids", "child_ids", "children_count", "can_edit"},
+         "parent_ids", "child_ids", "children_count", "can_edit", "cloud_browser_enabled"},
     ),
     (MCPServerOut, MCPServer, {"tools_count", "tools"}),
     (PetPackageOut, PetPackage, {"spritesheet_url"}),

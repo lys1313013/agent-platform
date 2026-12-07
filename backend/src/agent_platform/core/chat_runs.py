@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 import structlog
 from fastapi import HTTPException
 from sqlalchemy import delete, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from agent_platform.core import run_confirmations
 from agent_platform.core.chat_history import _merge_file_changes
@@ -35,6 +36,7 @@ OWNER = str(uuid4())
 LEASE_SECONDS = 30
 _workers: dict[UUID, asyncio.Task] = {}
 _worker_users: dict[UUID, UUID] = {}
+_finalizing_workers: set[UUID] = set()
 
 # The producer owns the live snapshot; JSONB is only rewritten at tool/terminal
 # boundaries or every checkpoint interval. A crash loses at most one interval
@@ -112,6 +114,8 @@ def _apply_event(state: dict, event: dict) -> None:
                 delegation["result"] = delegation.get("result") or event.get("result_preview", "")
     elif kind == "file_changes":
         state["file_changes"] = _merge_file_changes(state.get("file_changes", []), event.get("file_changes", []))
+    elif kind == "browser_session":
+        state["browser_session"] = dict(event)
     elif kind == "done":
         state["completed"] = True
         for key in ("content", "tool_calls", "reasoning", "file_changes"):
@@ -181,7 +185,7 @@ async def save_snapshot(db, run: ChatRun) -> None:
             setattr(message, key, sanitize_pg_text(snapshot.get(key) or ("" if key == "content" else None)))
 
 
-async def expire_run(db, run: ChatRun) -> None:
+async def expire_run(db, run: ChatRun, *, skip_locked: bool = False) -> None:
     def lease_expired(current: ChatRun) -> bool:
         heartbeat = current.heartbeat_at
         if heartbeat.tzinfo is None:
@@ -193,9 +197,25 @@ async def expire_run(db, run: ChatRun) -> None:
     # A heartbeat or completion can commit after the optimistic read.
     locked = await db.scalar(select(ChatRun).where(
         ChatRun.id == run.id, ChatRun.user_id == run.user_id,
-    ).with_for_update().execution_options(populate_existing=True))
+    ).with_for_update(skip_locked=skip_locked).execution_options(populate_existing=True))
     if locked is not None and lease_expired(locked):
-        locked.status = "completed" if locked.snapshot.get("completed") else "interrupted"
+        state = "completed" if locked.snapshot.get("completed") else "interrupted"
+        if locked.request.get("cloud_browser_session_id"):
+            from agent_platform.cloud_browser.models import CloudBrowserHandoff, CloudBrowserSession
+            handoff = await db.scalar(select(CloudBrowserHandoff).join(
+                CloudBrowserSession, CloudBrowserSession.handoff_id == CloudBrowserHandoff.id,
+            ).where(
+                CloudBrowserSession.id == UUID(locked.request["cloud_browser_session_id"]),
+                CloudBrowserSession.user_id == locked.user_id,
+                CloudBrowserSession.status != "closed",
+            ))
+            if handoff is not None:
+                deadline = handoff.expires_at.replace(tzinfo=UTC)
+                if handoff.continuation_run_id == locked.id and handoff.start_state == "pending_start" and deadline > now():
+                    return  # Await the recovery worker. No model execution has been claimed.
+                if handoff.source_run_id == locked.id:
+                    state = "browser_handoff"
+        locked.status = state
         run_confirmations.clear(locked)
         await save_snapshot(db, locked)
         await db.flush()
@@ -209,8 +229,8 @@ async def latest(db, user_id: UUID, session_id: UUID) -> ChatRun | None:
     run = await db.scalar(select(ChatRun).where(ChatRun.session_id == session_id, ChatRun.user_id == user_id)
                           .order_by(ChatRun.created_at.desc()).limit(1))
     if run:
-        await authorize_run(db, run)
-        await expire_run(db, run)
+        await authorize_run(db, run, session=session)
+        await expire_run(db, run, skip_locked=True)
     else:
         await authorize_session(db, session, user_id)
     await db.commit()
@@ -229,8 +249,9 @@ async def _load_run(db, user_id: UUID, run_id: UUID, *, lock: bool = False) -> C
     return run
 
 
-async def authorize_run(db, run: ChatRun) -> None:
-    session = await db.get(Session, run.session_id, populate_existing=True)
+async def authorize_run(db, run: ChatRun, *, session: Session | None = None) -> None:
+    if session is None:
+        session = await db.get(Session, run.session_id, populate_existing=True)
     if session is None:
         raise HTTPException(404, "Session not found")
     source_agent = run.request.get("_execution_agent_id")
@@ -248,12 +269,16 @@ async def owned(db, user_id: UUID, run_id: UUID, *, lock: bool = False) -> ChatR
     return run
 
 
-async def reserve(db, user_id: UUID, session_id: UUID, request: dict, resumed_from: UUID | None = None, *, tenant_id: UUID | None = None) -> ChatRun:
+async def reserve(db, user_id: UUID, session_id: UUID, request: dict, resumed_from: UUID | None = None, *,
+                  tenant_id: UUID | None = None, browser_handoff_id: UUID | None = None) -> ChatRun:
     await user_scope(db, user_id)
     session = await db.scalar(select(Session).where(Session.id == session_id, Session.user_id == user_id).with_for_update())
     if not session:
         raise HTTPException(404, "Session not found")
     tenant = await authorize_session(db, session, user_id, tenant_id=tenant_id)
+    if session.browser_private:
+        from agent_platform.cloud_browser.service import reject_pending_handoff
+        await reject_pending_handoff(db, session.id, user_id, handoff_id=browser_handoff_id)
     request = {**request, "_execution_tenant_id": str(tenant),
                "_execution_agent_id": str(session.agent_id) if session.agent_id else None}
     active = await db.scalar(select(ChatRun).where(ChatRun.session_id == session_id, ChatRun.user_id == user_id,
@@ -343,7 +368,10 @@ async def finish(run_id: UUID, user_id: UUID, status: str) -> None:
             state = _live_snapshots.get(run_id)
             if state is not None:
                 run.snapshot = copy.deepcopy(state)
-            run.status = status
+            run.status = (
+                "stopped" if status == "completed" and run.stop_requested
+                and run.request.get("cloud_browser_session_id") else status
+            )
             run_confirmations.clear(run)
             await save_snapshot(db, run)
             await db.commit()
@@ -379,13 +407,21 @@ async def heartbeat(run_id: UUID, user_id: UUID, worker: asyncio.Task) -> None:
 async def produce(run: ChatRun, source: AsyncIterator[str]) -> None:
     from agent_platform.browser.context import (
         BrowserRunContext,
+        CloudBrowserRunContext,
         browser_run,
+        cloud_browser_run,
         private_browser_history,
     )
     from agent_platform.browser.service import finish_run
     private_token = private_browser_history.set(bool(run.request.get("browser_private")))
     grant_id = run.request.get("browser_grant_id")
     browser_token = browser_run.set(BrowserRunContext(run.id, UUID(grant_id), run.user_id) if grant_id else None)
+    cloud_id = run.request.get("cloud_browser_session_id")
+    cloud_token = cloud_browser_run.set(
+        CloudBrowserRunContext(run.id, UUID(cloud_id), run.session_id, run.user_id,
+                               UUID(run.request["_execution_tenant_id"]), UUID(run.request["_execution_agent_id"]))
+        if cloud_id else None
+    )
     token = current_user_id.set(str(run.user_id))
     web_run_token = run_confirmations.current_web_run.set(run.id)
     children: set[asyncio.Task] = set()
@@ -417,11 +453,13 @@ async def produce(run: ChatRun, source: AsyncIterator[str]) -> None:
             await append(run.id, run.user_id, pending, force_snapshot=True)
             pending.clear()
     except asyncio.CancelledError:
-        pass
+        if cloud_id:
+            outcome = "interrupted"
     except Exception:
         outcome = "failed"
-        logger.exception("chat_run_failed", run_id=str(run.id))
+        logger.error("chat_run_failed", run_id=str(run.id), exc_info=not run.request.get("browser_private"))
     finally:
+        _finalizing_workers.add(run.id)
         for child in list(children):
             child.cancel()
         if children:
@@ -429,16 +467,34 @@ async def produce(run: ChatRun, source: AsyncIterator[str]) -> None:
         beat.cancel()
         with suppress(asyncio.CancelledError):
             await beat
-        with suppress(Exception):
+        with suppress(Exception, asyncio.CancelledError):
             await source.aclose()
         try:
             if pending:
-                with suppress(HTTPException):
+                try:
                     await append(run.id, run.user_id, pending, force_snapshot=True)
+                except HTTPException:
+                    pass
+                except (OSError, SQLAlchemyError, asyncio.CancelledError):
+                    logger.exception("chat_run_final_events_failed", run_id=str(run.id))
+                    if outcome == "completed":
+                        outcome = "interrupted"
             async with get_session_factory()() as db:
                 current = await _load_run(db, run.user_id, run.id)
-                if current.stop_requested and outcome != "completed":
+                if current.stop_requested and (cloud_id or outcome != "completed"):
                     outcome = "stopped"
+            if cloud_id:
+                from agent_platform.cloud_browser import service
+                from agent_platform.cloud_browser.chat_integration import browser_session_event
+
+                try:
+                    if await service.finish_run(run.id, run.user_id, outcome):
+                        outcome = "browser_handoff"
+                    await append(run.id, run.user_id, [await browser_session_event(run)])
+                except HTTPException:
+                    pass  # Revocation can prevent publishing, but must allow cleanup.
+                except Exception:
+                    logger.error("cloud_browser_run_cleanup_pending", run_id=str(run.id))
             await finish(run.id, run.user_id, outcome)
         except (Exception, asyncio.CancelledError):
             logger.exception("chat_run_finalize_failed", run_id=str(run.id))
@@ -448,12 +504,14 @@ async def produce(run: ChatRun, source: AsyncIterator[str]) -> None:
         except (Exception, asyncio.CancelledError):
             logger.error("browser_run_cleanup_pending", run_id=str(run.id))
         finally:
+            cloud_browser_run.reset(cloud_token)
             browser_run.reset(browser_token)
             private_browser_history.reset(private_token)
         child_tasks.reset(child_token)
         completed_calls.reset(completed_token)
         current_user_id.reset(token)
         run_confirmations.current_web_run.reset(web_run_token)
+        _finalizing_workers.discard(run.id)
 
 
 def start(run: ChatRun, source: AsyncIterator[str]) -> None:
@@ -464,8 +522,24 @@ def start(run: ChatRun, source: AsyncIterator[str]) -> None:
     def remove_worker(_):
         _workers.pop(run.id, None)
         _worker_users.pop(run.id, None)
+        _finalizing_workers.discard(run.id)
 
     task.add_done_callback(remove_worker)
+
+
+async def interrupt_browser_run(run_id: UUID) -> None:
+    """Interrupt local execution after the durable browser control fence is raised."""
+    task = _workers.get(run_id)
+    user_id = _worker_users.get(run_id)
+    if task is not None and run_id not in _finalizing_workers and not task.cancelling():
+        task.cancel()
+    if task is not None:
+        with suppress(asyncio.CancelledError):
+            await asyncio.shield(task)
+        if task.cancelled():
+            # A task cancelled before the first instruction cannot clean up.
+            if user_id is not None:
+                await finish(run_id, user_id, "browser_handoff")
 
 
 async def subscribe(run_id: UUID, user_id: UUID, after: int = 0, *, replay: bool = True) -> AsyncIterator[str]:
@@ -479,7 +553,7 @@ async def subscribe(run_id: UUID, user_id: UUID, after: int = 0, *, replay: bool
 
 
 async def _subscribe(run_id: UUID, user_id: UUID, after: int = 0, *, replay: bool = True) -> AsyncIterator[str]:
-    # Read-only subscriber. Closing this generator does not touch the worker.
+    # Closing this generator does not touch the worker.
     async with get_session_factory()() as db:
         run = await owned(db, user_id, run_id)
         replay_until = run.last_sequence if replay else 0
@@ -495,13 +569,15 @@ async def _subscribe(run_id: UUID, user_id: UUID, after: int = 0, *, replay: boo
             run = await owned(db, user_id, run_id)
             monotonic = time.monotonic()
             if monotonic - last_expire_check >= 5.0:
-                # A stalled worker is only detected here; do not take a row
-                # lock on the read path.
-                await expire_run(db, run)
+                # A reader should not keep a connection waiting behind a writer.
+                await expire_run(db, run, skip_locked=True)
                 last_expire_check = monotonic
-            rows = list((await db.scalars(select(ChatRunEvent).where(
-                ChatRunEvent.run_id == run_id, ChatRunEvent.user_id == user_id,
-                ChatRunEvent.sequence > cursor).order_by(ChatRunEvent.sequence).limit(256))).all())
+            rows = []
+            if run.last_sequence > cursor:
+                rows = list((await db.scalars(select(ChatRunEvent).where(
+                    ChatRunEvent.run_id == run_id, ChatRunEvent.user_id == user_id,
+                    ChatRunEvent.sequence > cursor, ChatRunEvent.sequence <= run.last_sequence,
+                ).order_by(ChatRunEvent.sequence).limit(256))).all())
             info = describe(run)
             await db.commit()
         for row in rows:
@@ -533,9 +609,16 @@ async def stop(db, user_id: UUID, run_id: UUID) -> dict:
     if run.status == "running":
         run.stop_requested = True
     await db.commit()
+    if browser_id := run.request.get("cloud_browser_session_id"):
+        from agent_platform.cloud_browser import service
+
+        with suppress(HTTPException):
+            await service.stop(
+                UUID(browser_id), user_id, check_access=False, expected_run=run_id, expected_status="preview",
+            )
     task = _workers.get(run_id)
     if task:
-        if not task.cancelling():
+        if run_id not in _finalizing_workers and not task.cancelling():
             task.cancel()
         with suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(asyncio.shield(task), 10)

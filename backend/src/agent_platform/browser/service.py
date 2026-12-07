@@ -425,15 +425,22 @@ async def claim_observation(db, session: BrowserSession, observation_id: UUID, c
     return observation
 
 
-async def private_chat_scope(db, chat: Session, user_id: UUID):
+async def private_chat_scope(db, chat: Session, user_id: UUID) -> UUID | None:
     """Protect private history even after a tenant switch or attempted rebind."""
     if not chat.browser_private:
-        return
+        return None
     if chat.user_id != user_id or not chat.agent_id:
         raise missing()
     tenant = await require_agent_tenant(db, user_id, chat.agent_id)
-    historical = set((await db.scalars(select(BrowserGrant.tenant_id).where(
+    local_history = select(BrowserGrant.tenant_id).where(
         BrowserGrant.chat_session_id == chat.id, BrowserGrant.user_id == user_id,
-    ))).all())
+    )
+    from agent_platform.cloud_browser.models import CloudBrowserSession
+    cloud_history = select(CloudBrowserSession.tenant_id).where(
+        CloudBrowserSession.chat_session_id == chat.id, CloudBrowserSession.user_id == user_id,
+        CloudBrowserSession.bound_at.is_not(None),
+    )
+    historical = set((await db.scalars(local_history.union(cloud_history))).all())
     if historical != {tenant}:
         raise HTTPException(403, "浏览器会话的原始租户不匹配")
+    return tenant

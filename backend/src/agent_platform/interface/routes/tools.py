@@ -13,6 +13,14 @@ router = APIRouter(prefix="/api/tools", tags=["tools"])
 # Chinese labels and metadata for built-in tools
 # These are UI display properties, not part of the tool's functional definition
 TOOL_META: dict[str, dict] = {
+    "cloud_browser_open": {"label": "启动云端浏览器", "category": "cloud_browser"},
+    "cloud_browser_navigate": {"label": "打开网站", "category": "cloud_browser"},
+    "cloud_browser_observe": {"label": "读取网页", "category": "cloud_browser"},
+    "cloud_browser_interact": {"label": "操作网页", "category": "cloud_browser"},
+    "cloud_browser_screenshot": {"label": "查看网页截图", "category": "cloud_browser"},
+    "cloud_browser_tabs": {"label": "管理任务标签页", "category": "cloud_browser"},
+    "cloud_browser_request_help": {"label": "请求用户接管", "category": "cloud_browser"},
+    "cloud_browser_close": {"label": "关闭云端浏览器", "category": "cloud_browser"},
     "local_browser_open": {"label": "连接本地浏览器", "category": "local_browser"},
     "local_browser_navigate": {"label": "打开本地网站", "category": "local_browser"},
     "local_browser_observe": {"label": "读取本地网页", "category": "local_browser"},

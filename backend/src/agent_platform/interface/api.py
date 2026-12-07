@@ -15,6 +15,9 @@ from sqlalchemy import select, text
 
 from agent_platform.auth import auth_router
 from agent_platform.auth.jwt_handler import decode_token
+from agent_platform.cloud_browser.profile_routes import router as cloud_browser_profiles_router
+from agent_platform.cloud_browser.routes import router as cloud_browser_router
+from agent_platform.cloud_browser.viewer import router as cloud_browser_viewer_router
 from agent_platform.core.config import settings
 from agent_platform.db.connection import get_engine, get_session_factory, set_db_user
 from agent_platform.db.models import AuditLog, User
@@ -128,6 +131,9 @@ def create_app() -> FastAPI:
     app.include_router(audit_router)
     from agent_platform.browser.routes import router as browser_router
     app.include_router(browser_router)
+    app.include_router(cloud_browser_router)
+    app.include_router(cloud_browser_viewer_router)
+    app.include_router(cloud_browser_profiles_router)
     app.include_router(chat_router)
     app.include_router(rooms_router)
     app.include_router(commands_router)

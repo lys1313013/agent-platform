@@ -9,12 +9,13 @@ import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 
 from agent_platform.core import chat_runs as runtime
 from agent_platform.core.task_scope import call_key, track_task
-from agent_platform.db.models import ChatRun, ChatRunEvent, Message, Session
+from agent_platform.db.models import ChatRun, ChatRunEvent, CloudBrowserSession, Message, Session
 
 
 @compiles(JSONB, "sqlite")
@@ -26,7 +27,7 @@ def sqlite_jsonb(_type, _compiler, **_kwargs):
 async def factory(tmp_path, monkeypatch):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'runs.db'}")
     async with engine.begin() as conn:
-        for model in (Session, Message, ChatRun, ChatRunEvent):
+        for model in (Session, Message, ChatRun, ChatRunEvent, CloudBrowserSession):
             await conn.run_sync(model.__table__.create)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(runtime, "get_session_factory", lambda: factory)
@@ -73,15 +74,94 @@ async def test_latest_only_locks_when_it_must_expire_a_stale_running_job(factory
             finished = await runtime.latest(db, run.user_id, run.session_id)
             assert finished.status == "interrupted"
             assert len(locked_reads) == 1
+            assert locked_reads[0]._for_update_arg.skip_locked
             await runtime.latest(db, run.user_id, run.session_id)
             assert len(locked_reads) == 1
         finally:
             event.remove(engine, "before_execute", capture)
 
 
+@pytest.mark.postgres
+async def test_latest_does_not_wait_for_a_locked_stale_run(engine, db_session, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(runtime, "authorize_session", AsyncMock(return_value=uuid4()))
+    pg_factory = async_sessionmaker(engine, expire_on_commit=False)
+    run = await reserve(pg_factory)
+    async with pg_factory() as db:
+        row = await runtime.owned(db, run.user_id, run.id)
+        row.heartbeat_at = runtime.now() - timedelta(seconds=runtime.LEASE_SECONDS + 1)
+        await db.commit()
+
+    async with pg_factory() as writer:
+        await runtime.owned(writer, run.user_id, run.id, lock=True)
+        visible = await asyncio.wait_for(runtime.latest(db_session, run.user_id, run.session_id), 2)
+        assert visible.status == "running"
+
+    expired = await runtime.latest(db_session, run.user_id, run.session_id)
+    assert expired.status == "interrupted"
+
+
 async def current(factory, run):
     async with factory() as db:
         return await runtime.owned(db, run.user_id, run.id)
+
+
+async def test_idle_subscriber_skips_event_query_and_releases_connection(factory):
+    from sqlalchemy import event
+
+    run = await reserve(factory)
+    engine = factory.kw["bind"]
+    statements = []
+
+    def capture(_connection, statement, *_args):
+        statements.append(str(statement))
+
+    event.listen(engine.sync_engine, "before_execute", capture)
+    stream = runtime.subscribe(run.id, run.user_id)
+    try:
+        assert events([await anext(stream)])[0]["type"] == "run"
+        assert await anext(stream) == ": ping\n\n"
+        assert not any("chat_run_events" in statement for statement in statements)
+        assert engine.sync_engine.pool.checkedout() == 0
+    finally:
+        await stream.aclose()
+        event.remove(engine.sync_engine, "before_execute", capture)
+
+
+async def test_revocation_after_subscribe_header_prevents_replay(factory, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    run = await reserve(factory)
+    await runtime.append(run.id, run.user_id, [{"type": "text", "content": "private"}])
+    stream = runtime.subscribe(run.id, run.user_id)
+    try:
+        assert events([await anext(stream)])[0]["type"] == "run"
+        monkeypatch.setattr(runtime, "authorize_session", AsyncMock(side_effect=HTTPException(403)))
+        assert events([await anext(stream)])[0]["type"] == "access_revoked"
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+    finally:
+        await stream.aclose()
+
+
+@pytest.mark.parametrize("error_type", [SQLAlchemyTimeoutError, ConnectionRefusedError])
+async def test_finalize_still_persists_terminal_status_after_event_storage_failure(
+    factory, monkeypatch, error_type,
+):
+    from unittest.mock import AsyncMock
+
+    run = await reserve(factory)
+    append = AsyncMock(side_effect=error_type("event storage unavailable"))
+    monkeypatch.setattr(runtime, "append", append)
+
+    async def source():
+        yield runtime.sse({"type": "text_delta", "content": "pending"})
+
+    await runtime.produce(run, source())
+
+    assert append.await_count == 2
+    assert (await current(factory, run)).status == "failed"
 
 
 def events(chunks):

@@ -1,0 +1,69 @@
+name: aio-cloud-browser
+
+# Standalone browser node. Start independently of the platform.
+# docker compose -f docker-compose.cloud-browser.yml up -d --build
+services:
+  cloud-browser-worker-image:
+    image: ${CLOUD_BROWSER_WORKER_IMAGE:-aio-cloud-browser-worker:local}
+    build: ./backend/cloud-browser/worker
+    entrypoint: ["/bin/true"]
+    network_mode: none
+    restart: "no"
+  cloud-browser-node:
+    image: ${CLOUD_BROWSER_NODE_IMAGE:-aio-cloud-browser-node:local}
+    build:
+      context: ./backend/cloud-browser
+      dockerfile: node/Dockerfile
+    environment:
+      CLOUD_BROWSER_NODE_TOKEN: ${CLOUD_BROWSER_NODE_TOKEN:?Set an independent random token of at least 32 characters}
+      CLOUD_BROWSER_NAMESPACE: ${CLOUD_BROWSER_NAMESPACE:-aio-cloud-browser}
+      CLOUD_BROWSER_WORKER_IMAGE: ${CLOUD_BROWSER_WORKER_IMAGE:-aio-cloud-browser-worker:local}
+      CLOUD_BROWSER_NODE_IMAGE: ${CLOUD_BROWSER_NODE_IMAGE:-aio-cloud-browser-node:local}
+      CLOUD_BROWSER_EGRESS_NETWORK: ${CLOUD_BROWSER_EGRESS_NETWORK:-aio-cloud-browser-egress}
+      CLOUD_BROWSER_EGRESS_DNS: ${CLOUD_BROWSER_EGRESS_DNS:-}
+      CLOUD_BROWSER_DENY_CIDRS: ${CLOUD_BROWSER_DENY_CIDRS:-}
+      CLOUD_BROWSER_NODE_CAPACITY: ${CLOUD_BROWSER_NODE_CAPACITY:-8}
+      CLOUD_BROWSER_MAX_AGE_SECONDS: ${CLOUD_BROWSER_MAX_AGE_SECONDS:-14400}
+      CLOUD_BROWSER_PROFILE_STORE_DIR: /var/lib/cloud-browser/profiles
+      CLOUD_BROWSER_PROFILE_STORE_KEY: ${CLOUD_BROWSER_PROFILE_STORE_KEY:?Set a persistent base64-encoded 32-byte browser profile key}
+    ports:
+      - "127.0.0.1:${CLOUD_BROWSER_NODE_PORT:-8795}:8795"
+    networks:
+      - control
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - cloud-browser-state:/var/lib/cloud-browser
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      cloud-browser-worker-image:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://cloud-browser-node:8795/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  # Compose creates the public bridge without connecting the management plane to it.
+  cloud-browser-egress-network:
+    image: ${CLOUD_BROWSER_NODE_IMAGE:-aio-cloud-browser-node:local}
+    entrypoint: ["/bin/true"]
+    networks:
+      - egress
+    depends_on:
+      cloud-browser-node:
+        condition: service_started
+    restart: "no"
+
+networks:
+  control:
+    name: ${CLOUD_BROWSER_CONTROL_NETWORK:-aio-cloud-browser-control}
+  egress:
+    name: aio-cloud-browser-egress
+    driver: bridge
+    enable_ipv6: false
+volumes:
+  cloud-browser-state:

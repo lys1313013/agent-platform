@@ -5,7 +5,7 @@ def requires_approval(executor, name: str, trust_level: str) -> bool:
     if name == "AskUserQuestion":
         return False
     tool = executor.registry.get(name)
-    if tool is not None and tool.execution_location == "local_browser":
+    if tool is not None and tool.execution_location in {"local_browser", "cloud_browser"}:
         # The browser handler validates the owner's durable/one-run capability
         # and performs its own command-bound approvals before dispatch.
         return False

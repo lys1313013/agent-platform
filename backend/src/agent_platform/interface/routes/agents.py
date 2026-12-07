@@ -52,6 +52,7 @@ class AgentOut(BaseModel):
     model_id: UUID | None = None
     model_name: str | None = None
     enabled_tools: list[str] = []
+    cloud_browser_enabled: bool = False
     mcp_server_ids: list[str] = []
     mcp_all_tools_server_ids: list[str] = []
     temperature: float | None = None
@@ -769,6 +770,8 @@ async def _validate_mcp_servers(db: AsyncSession, user, mcp_server_ids: list[str
 
 
 def _agent_to_dict(agent: Agent, include_prompt: bool = True, user=None) -> dict:
+    from agent_platform.cloud_browser.runtime import get_runtime
+
     d = {
         "id": agent.id,
         "name": agent.name,
@@ -777,6 +780,7 @@ def _agent_to_dict(agent: Agent, include_prompt: bool = True, user=None) -> dict
         "model_id": agent.model_id,
         "model_name": agent.model.name if agent.model else None,
         "enabled_tools": agent.enabled_tools or [],
+        "cloud_browser_enabled": get_runtime().enabled and "cloud_browser_open" in (agent.enabled_tools or []),
         "mcp_server_ids": agent.mcp_server_ids or [],
         "mcp_all_tools_server_ids": agent.mcp_all_tools_server_ids or [],
         "temperature": agent.temperature,

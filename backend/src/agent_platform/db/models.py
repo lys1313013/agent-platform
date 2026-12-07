@@ -2409,3 +2409,99 @@ class BrowserObservation(BrowserOwned, Base):
     context_id: Mapped[str] = mapped_column(String(200), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     consumed_by: Mapped[UUID | None] = mapped_column(Uuid)
+
+
+class CloudBrowserSession(Base):
+    """Cloud Chromium ownership and durable control state."""
+
+    __tablename__ = "cloud_browser_sessions"
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), index=True)
+    tenant_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    agent_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    chat_session_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    request_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    current_origin: Mapped[str | None] = mapped_column(String(512))
+    profile_snapshot_status: Mapped[str | None] = mapped_column(String(40))
+    origins: Mapped[list[str]] = mapped_column(JSONB)
+    profile_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    run_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), index=True)
+    handoff_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    status: Mapped[str] = mapped_column(String(24))
+    control: Mapped[str] = mapped_column(String(24))
+    control_epoch: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str | None] = mapped_column(String(40))
+    bound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "tenant_id", "chat_session_id", "request_id", name="uq_cloud_browser_reservation"),
+        Index("ix_cloud_browser_chat_history", "chat_session_id", "user_id"),
+        Index("uq_cloud_browser_active_chat", "chat_session_id", unique=True,
+              postgresql_where=text("status <> 'closed'")),
+        Index("uq_cloud_browser_active_profile", "profile_id", unique=True,
+              postgresql_where=text("profile_id IS NOT NULL AND status <> 'closed'")),
+    )
+
+
+class CloudBrowserRunGrant(Base):
+    __tablename__ = "cloud_browser_run_grants"
+    run_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    session_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), index=True)
+    tenant_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CloudBrowserCommand(Base):
+    __tablename__ = "cloud_browser_commands"
+    session_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    run_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    epoch: Mapped[int] = mapped_column(Integer)
+    operation: Mapped[str] = mapped_column(String(32))
+    digest: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16))
+    result: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class CloudBrowserHandoff(Base):
+    __tablename__ = "cloud_browser_handoffs"
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    session_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), index=True)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    source_run_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    epoch: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(String(40))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    requires_review: Mapped[bool] = mapped_column(Boolean, default=False)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    continuation_run_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    start_state: Mapped[str | None] = mapped_column(String(24))
+
+
+class CloudBrowserProfile(Base):
+    __tablename__ = "cloud_browser_profiles"
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    name: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), server_default="active")
+    is_default: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_cloud_browser_profiles_owner", "tenant_id", "user_id"),
+        Index(
+            "uq_cloud_browser_default_profile",
+            "tenant_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("is_default AND status <> 'deleted'"),
+            sqlite_where=text("is_default AND status <> 'deleted'"),
+        ),
+    )
