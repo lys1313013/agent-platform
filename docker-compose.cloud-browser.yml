@@ -1,24 +1,15 @@
 name: aio-cloud-browser
 
 # Standalone browser node. Start independently of the platform.
-# docker compose -f docker-compose.cloud-browser.yml up -d --build
+# docker compose -f docker-compose.cloud-browser.yml up -d --no-build
 services:
-  cloud-browser-worker-image:
-    image: ${CLOUD_BROWSER_WORKER_IMAGE:-aio-cloud-browser-worker:local}
-    build: ./backend/cloud-browser/worker
-    entrypoint: ["/bin/true"]
-    network_mode: none
-    restart: "no"
   cloud-browser-node:
-    image: ${CLOUD_BROWSER_NODE_IMAGE:-aio-cloud-browser-node:local}
-    build:
-      context: ./backend/cloud-browser
-      dockerfile: node/Dockerfile
+    image: &browser-image ${CLOUD_BROWSER_IMAGE:-crpi-yvha9coypdedaafa.cn-beijing.personal.cr.aliyuncs.com/lys1313013/agent-platform-browser:latest}
+    build: ./backend/cloud-browser
+    user: "0:0"
     environment:
       CLOUD_BROWSER_NODE_TOKEN: ${CLOUD_BROWSER_NODE_TOKEN:?Set an independent random token of at least 32 characters}
       CLOUD_BROWSER_NAMESPACE: ${CLOUD_BROWSER_NAMESPACE:-aio-cloud-browser}
-      CLOUD_BROWSER_WORKER_IMAGE: ${CLOUD_BROWSER_WORKER_IMAGE:-aio-cloud-browser-worker:local}
-      CLOUD_BROWSER_NODE_IMAGE: ${CLOUD_BROWSER_NODE_IMAGE:-aio-cloud-browser-node:local}
       CLOUD_BROWSER_EGRESS_NETWORK: ${CLOUD_BROWSER_EGRESS_NETWORK:-aio-cloud-browser-egress}
       CLOUD_BROWSER_EGRESS_DNS: ${CLOUD_BROWSER_EGRESS_DNS:-}
       CLOUD_BROWSER_DENY_CIDRS: ${CLOUD_BROWSER_DENY_CIDRS:-}
@@ -38,9 +29,6 @@ services:
       - /tmp:size=32m,mode=1777
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
-    depends_on:
-      cloud-browser-worker-image:
-        condition: service_completed_successfully
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://cloud-browser-node:8795/health', timeout=2)"]
@@ -49,7 +37,8 @@ services:
       retries: 5
   # Compose creates the public bridge without connecting the management plane to it.
   cloud-browser-egress-network:
-    image: ${CLOUD_BROWSER_NODE_IMAGE:-aio-cloud-browser-node:local}
+    image: *browser-image
+    pull_policy: never
     entrypoint: ["/bin/true"]
     networks:
       - egress

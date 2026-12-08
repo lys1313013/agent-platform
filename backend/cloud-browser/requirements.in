@@ -1,0 +1,8 @@
+cryptography==51.0.1
+docker==7.2.0
+fastapi==0.165.2
+httpx==0.29.0
+playwright==1.65.3
+pydantic
+uvicorn==0.56.0
+websockets==17.4

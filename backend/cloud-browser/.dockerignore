@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!requirements.txt
+!node/
+node/**
+!node/app.py
+!node/egress.py
+!node/profile_store.py
+!worker/
+worker/**
+!worker/browser.py
+!worker/worker.py
+!worker/release_input.py
+!worker/entrypoint.sh
+!worker/openbox-rc.xml
+!worker/chromium-policy.json
+!worker/chromium-seccomp.json

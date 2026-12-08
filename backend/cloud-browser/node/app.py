@@ -35,8 +35,6 @@ if len(TOKEN) < 32:
 NAMESPACE = os.environ.get("CLOUD_BROWSER_NAMESPACE", "aio-cloud-browser")
 if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", NAMESPACE):
     raise RuntimeError("Invalid browser namespace")
-WORKER_IMAGE = os.environ.get("CLOUD_BROWSER_WORKER_IMAGE", "aio-cloud-browser-worker:local")
-NODE_IMAGE = os.environ.get("CLOUD_BROWSER_NODE_IMAGE", "aio-cloud-browser-node:local")
 PUBLIC_NETWORK = os.environ.get("CLOUD_BROWSER_EGRESS_NETWORK", "aio-cloud-browser-egress")
 EGRESS_DNS = parse_dns_servers(os.environ.get("CLOUD_BROWSER_EGRESS_DNS", ""))
 DENY_CIDRS = os.environ.get("CLOUD_BROWSER_DENY_CIDRS", "")
@@ -232,12 +230,14 @@ def provision(session_id, origins, requested_profile):
             # If the previous node stopped mid-provision, nothing could have been dispatched
             # until the worker existed. Clean only resources owned by this session.
             stop_instance(session_id)
+            # Use the running controller image even if its deployment tag has since moved.
+            image_id = client.containers.get(socket.gethostname()).attrs["Image"]
             network = private_network(client, session_id)
             reconnect_controller(network)
             network_name = prefix(session_id)
             subnet = network.attrs["IPAM"]["Config"][0]["Subnet"]
             proxy = client.containers.create(
-                NODE_IMAGE,
+                image_id,
                 name=f"{network_name}-proxy",
                 command=["python", "/app/egress.py"],
                 network=network_name,
@@ -277,8 +277,9 @@ def provision(session_id, origins, requested_profile):
                     }
                 )
             worker = client.containers.create(
-                WORKER_IMAGE,
+                image_id,
                 name=f"{network_name}-worker",
+                command=["/bin/sh", "/app/entrypoint.sh"],
                 network=network_name,
                 mem_limit="2g",
                 memswap_limit="2g",

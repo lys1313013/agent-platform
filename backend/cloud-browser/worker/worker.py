@@ -125,7 +125,7 @@ class Worker:
         process = await asyncio.create_subprocess_exec(
             "X0tigervnc", "-display", os.environ["DISPLAY"],
             "-localhost", "-rfbport", "5902", "-SecurityTypes", "None",
-            "-AcceptSetDesktopSize=0", "-FrameRate", "25",
+            "-AcceptSetDesktopSize=0", "-AcceptCutText=0", "-SendCutText=0", "-FrameRate", "25",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
         )
         self.control_process = process
