@@ -4,12 +4,15 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PLAYWRIGHT_BROWSERS_PATH=/opt/p
 WORKDIR /app
 
 COPY requirements.txt .
+# TigerVNC supplies the display, Noto CJK covers CJK text, and capture uses RFB instead of video recording.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
         ca-certificates fonts-noto-cjk openbox tigervnc-scraping-server \
         tigervnc-standalone-server x11-utils xauth \
-    && pip install --no-cache-dir --require-hashes -r requirements.txt \
+    && pip install --no-cache-dir --no-compile --require-hashes -r requirements.txt \
     && python -m playwright install --with-deps --no-shell chromium \
+    && apt-get purge -y --auto-remove xvfb fonts-ipafont-gothic fonts-wqy-zenhei \
+    && find "$PLAYWRIGHT_BROWSERS_PATH" -mindepth 1 -maxdepth 1 -type d -name "ffmpeg-*" -exec rm -rf {} + \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 browser \
     && useradd --uid 10001 --gid browser --create-home browser \
