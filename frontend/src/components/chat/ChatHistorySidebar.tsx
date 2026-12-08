@@ -128,7 +128,7 @@ export default function ChatHistorySidebar() {
     <div
       ref={sidebarRef}
       className={cn(
-        'flex flex-shrink-0 border-r border-border bg-card overflow-hidden transition-all duration-200 ease-in-out',
+        'flex flex-shrink-0 overflow-hidden bg-muted/60 transition-all duration-200 ease-in-out dark:bg-card/60',
         panelOpen ? 'w-[340px]' : 'w-11',
       )}
     >
@@ -153,7 +153,7 @@ export default function ChatHistorySidebar() {
       {panelOpen && (
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-border/50">
+          <div className="flex items-center justify-between px-4 py-3">
             <div className="flex items-center gap-2">
               <HistoryOutlined className="text-primary" />
               <span className="text-sm font-semibold">对话历史</span>

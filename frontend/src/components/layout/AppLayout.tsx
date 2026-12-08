@@ -318,7 +318,7 @@ export default function AppLayout() {
   ];
 
   const sidebar = ((sidebarOpen || isMobile) ? (
-          <aside className="flex h-full w-full lg:w-56 flex-shrink-0 flex-col border-r border-border bg-card">
+          <aside className="flex h-full w-full lg:w-56 flex-shrink-0 flex-col bg-muted dark:bg-card">
             <nav className="flex-1 overflow-y-auto py-2 px-2">
               {navGroups.map((group) => {
                 const isCollapsed = !!collapsedGroups[group.key];
@@ -453,7 +453,7 @@ export default function AppLayout() {
                 );
               })}
             </nav>
-            <div className="border-t border-border p-2 flex justify-center">
+            <div className="flex justify-center p-2">
               <button
                 onClick={() => isMobile ? setMobileNavOpen(false) : setSidebarOpen(false)}
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-muted hover:text-foreground"
@@ -464,10 +464,9 @@ export default function AppLayout() {
             </div>
           </aside>
         ) : (
-          <aside className="flex w-12 flex-shrink-0 flex-col items-center border-r border-border bg-card py-2 gap-1 overflow-y-auto">
-            {navGroups.map((group, groupIndex) => (
-              <div key={group.key} className="flex flex-col items-center gap-1 w-full">
-                {groupIndex > 0 && <div className="my-1 h-px w-6 bg-border" />}
+          <aside className="flex w-12 flex-shrink-0 flex-col items-center gap-1 overflow-y-auto bg-muted py-2 dark:bg-card">
+            {navGroups.map((group) => (
+              <div key={group.key} className="mt-2 flex w-full flex-col items-center gap-1 first:mt-0">
                 {group.items
                   .flatMap((item) =>
                     item.children && item.children.length ? item.children : [item],
@@ -508,7 +507,7 @@ export default function AppLayout() {
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-background">
       <a className="skip-link" href="#main-content">跳到主要内容</a>
       {/* Top header — full width */}
-      <header className="flex h-14 flex-shrink-0 items-center justify-between border-b border-border bg-card px-3 sm:px-5">
+      <header className="flex h-14 flex-shrink-0 items-center justify-between bg-muted px-3 sm:px-5 dark:bg-card">
         <div className="flex min-w-0 items-center gap-2.5">
           {isMobile && <button aria-label="打开导航" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(true)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-muted"><MenuUnfoldOutlined /></button>}
           <BrandLogo className="h-6 w-6" />

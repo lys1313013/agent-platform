@@ -20,12 +20,13 @@ export function OverviewPanel({ closePanel, setActiveSection }: { closePanel: ()
   }, [agentId]);
   return (
     <>
-      <div className="flex items-center justify-between border-b border-border/50 px-5 py-4">
+      <div className="flex items-center justify-between px-5 py-4">
         <div className="flex items-center gap-2">
           <DashboardOutlined className="text-primary" />
           <Text strong>智能体概览</Text>
         </div>
         <button
+          aria-label="关闭智能体概览"
           onClick={closePanel}
           className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-muted hover:text-foreground"
         >
@@ -40,7 +41,7 @@ export function OverviewPanel({ closePanel, setActiveSection }: { closePanel: ()
           </div>
         ) : agent ? (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-border/60 bg-primary/[0.06] p-4">
+            <div className="rounded-2xl bg-primary/[0.06] p-4">
               <div className="flex items-start gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-2xl">
                   {getAgentIcon(agent.icon)}
@@ -67,7 +68,7 @@ export function OverviewPanel({ closePanel, setActiveSection }: { closePanel: ()
               </div>
             </div>
 
-            <div className="grid grid-cols-3 divide-x divide-border/60 rounded-xl border border-border/60 bg-background py-3">
+            <div className="grid grid-cols-3 gap-2 py-2">
               <div className="text-center">
                 <div className="text-base font-semibold tabular-nums text-foreground">{agentStats?.total_sessions ?? 0}</div>
                 <div className="mt-0.5 text-[11px] text-muted-foreground">会话</div>
@@ -98,7 +99,7 @@ export function OverviewPanel({ closePanel, setActiveSection }: { closePanel: ()
                   <button
                     key={item.key}
                     onClick={() => setActiveSection(item.key)}
-                    className="group flex items-center gap-2.5 rounded-xl border border-border/60 bg-background px-3 py-2.5 text-left transition hover:border-primary/30 hover:bg-primary/[0.04]"
+                    className="group flex items-center gap-2.5 rounded-xl bg-muted-foreground/[0.07] px-3 py-2.5 text-left transition-colors hover:bg-primary/10"
                   >
                     <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-muted text-xs text-muted-foreground transition group-hover:bg-primary/10 group-hover:text-primary">
                       {item.icon}
@@ -112,7 +113,7 @@ export function OverviewPanel({ closePanel, setActiveSection }: { closePanel: ()
 
             <button
               onClick={() => setActiveSection('prompt')}
-              className="flex w-full items-center justify-between rounded-xl bg-muted/45 px-3 py-2.5 text-xs transition hover:bg-muted"
+              className="flex w-full items-center justify-between rounded-xl bg-muted-foreground/[0.07] px-3 py-2.5 text-xs transition-colors hover:bg-primary/10"
             >
               <span className="text-muted-foreground">运行设置</span>
               <span className="flex items-center gap-2 text-foreground">

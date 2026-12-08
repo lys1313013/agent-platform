@@ -31,7 +31,7 @@ export function AdminPanel({ activeSection, closePanel }: { activeSection: Admin
 
   return (
     <>
-      <div className="flex items-center justify-between border-b border-border/50 bg-card px-4 py-3.5">
+      <div className="flex items-center justify-between px-4 py-3.5">
         <div className="flex items-center gap-2">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
             {sectionInfo.icon}

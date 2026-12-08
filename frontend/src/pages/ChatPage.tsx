@@ -186,9 +186,10 @@ export default function ChatPage() {
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       {/* Header with new chat button */}
-      <div className="flex items-center justify-end gap-2 px-4 py-2 border-b border-border bg-card/50">
+      <div className="flex shrink-0 items-center justify-end gap-2 px-4 py-2">
         <Tooltip title="删除对话">
           <Button
+            type="text"
             danger
             icon={<DeleteOutlined />}
             onClick={handleDeleteChat}

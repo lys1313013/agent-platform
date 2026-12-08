@@ -83,7 +83,7 @@ export default function ChatWindow<T extends Message>({ messages, input, loading
         </div>}
         {cloudBrowserAvailable && browserEnded && !cloudBrowser.starting && !cloudBrowser.loading
           && !cloudBrowser.openError && !cloudBrowser.readError && <div className="grid flex-1 place-content-center p-3">
-          <Button size="small" onClick={() => void cloudBrowser.start()}>启动浏览器</Button>
+          <Button size="small" color="default" variant="filled" onClick={() => void cloudBrowser.start()}>启动浏览器</Button>
         </div>}
       </>}
     </aside>

@@ -477,7 +477,7 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
 
   return (
     <div
-      className={`chat-composer ${simple ? 'border-t border-border/60 bg-muted/10 p-2.5' : portal ? 'bg-muted/10 px-4 pb-5 pt-3 sm:px-7 sm:pb-7' : 'bg-muted/20 p-3'} ${isDragging ? 'bg-primary/5' : ''}`}
+      className={`chat-composer ${simple ? 'border-t border-border/60 bg-muted/10 p-2.5' : portal ? 'bg-muted/10 px-4 pb-5 pt-3 sm:px-7 sm:pb-7' : 'px-4 py-3'} ${isDragging ? 'bg-primary/5' : ''}`}
       onDragOver={simple ? undefined : handleDragOver}
       onDragLeave={simple ? undefined : handleDragLeave}
       onDrop={simple ? undefined : handleDrop}
@@ -671,7 +671,9 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
         onSubmit={handleSubmit}
         className={simple
           ? 'relative mx-auto flex max-w-none items-end gap-2'
-          : `relative mx-auto flex ${portal ? 'max-w-4xl border-border/60 bg-card/80 shadow-[0_8px_30px_rgba(15,23,42,0.06)]' : 'max-w-3xl border-border/80 bg-background shadow-sm'} flex-col rounded-2xl border p-2 transition focus-within:border-primary/35 focus-within:shadow-[0_8px_30px_rgba(15,23,42,0.08)]`}
+          : `relative mx-auto flex flex-col rounded-2xl border p-2 transition ${portal
+            ? 'max-w-4xl border-border/60 bg-card/80 shadow-[0_8px_30px_rgba(15,23,42,0.06)] focus-within:border-primary/35 focus-within:shadow-[0_8px_30px_rgba(15,23,42,0.08)]'
+            : 'max-w-3xl border-border/70 bg-muted/50 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15 dark:bg-card [&_textarea]:placeholder:!text-muted-foreground'}`}
       >
         {commandMenuOpen && commandItems.length > 0 && (
           <CommandMenu

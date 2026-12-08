@@ -20,6 +20,7 @@ import { Alert, App, Typography, Tag, Button, Skeleton, Tooltip } from 'antd';
 import { PlusOutlined, LinkOutlined, DeleteOutlined } from '@ant-design/icons';
 import type { ChatAttachment, FileAttachmentRef, SessionStatus } from '@/lib/types';
 import { getAgentIcon } from '@/lib/agent-icons';
+import './AgentChatPage.css';
 
 const { Text } = Typography;
 
@@ -272,61 +273,64 @@ export default function AgentChatPage() {
   );
 
   const cloudBrowserAvailable = !!agent?.cloud_browser_enabled;
+  const agentTitle = agentLoading ? <Skeleton.Input active size="small" style={{ width: 180, maxWidth: '100%' }} /> : agent && (
+    <>
+      <span className="shrink-0 text-xl">{getAgentIcon(agent.icon)}</span>
+      <Text strong className="min-w-0 truncate" title={agent.name}>{agent.name}</Text>
+    </>
+  );
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Agent header */}
-      {agentLoading && (
-        <div className="flex shrink-0 items-center gap-2 px-3 sm:px-4 py-2 border-b border-border bg-card/50">
-          <Skeleton.Input active size="small" style={{ width: 180 }} />
-        </div>
-      )}
-      {!agentLoading && agent && (
-        <div className="flex shrink-0 items-center gap-2 px-3 sm:px-4 py-2 border-b border-border bg-card/50">
-          <span className="shrink-0 text-xl">{getAgentIcon(agent.icon)}</span>
-          <Text strong className="min-w-0 flex-1 truncate" title={agent.name}>{agent.name}</Text>
-          {agent.description && (
-            <Text type="secondary" className="hidden lg:block min-w-0 max-w-sm truncate text-sm ml-2">
-              {agent.description}
-            </Text>
+    <div className="agent-chat-workspace grid min-h-0 min-w-0 flex-1 grid-cols-[min-content_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
+      {(agentLoading || agent) && (
+        <div className="agent-chat-header col-span-2 col-start-1 row-start-1 flex min-w-0">
+          <div className="col-start-1 row-start-1 flex min-h-12 min-w-0 flex-1 items-center gap-2 px-3 py-2 [contain:inline-size] sm:px-4">
+            {agentTitle}
+          </div>
+          {!agentLoading && agent && (
+            <div className="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-2 py-2 pl-2 pr-3 sm:pr-4">
+              {agent.description && (
+                <Text type="secondary" className="hidden min-w-0 max-w-sm truncate text-sm lg:block">
+                  {agent.description}
+                </Text>
+              )}
+              {agent.model_name ? (
+                <Tag color="blue" className="hidden max-w-40 shrink-0 truncate text-xs sm:inline-block" title={agent.model_name}>{agent.model_name}</Tag>
+              ) : (
+                <Tag className="hidden shrink-0 text-xs sm:inline-block">默认模型</Tag>
+              )}
+              <Tooltip title="删除对话">
+                <Button
+                  type="text"
+                  danger
+                  icon={<DeleteOutlined />}
+                  onClick={handleDeleteChat}
+                  disabled={!activeSessionId}
+                  className="shrink-0 !h-10 !w-10 sm:!h-8 sm:!w-8"
+                  aria-label="删除对话"
+                />
+              </Tooltip>
+              <Tooltip title="新对话">
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={handleNewChat}
+                  loading={creatingSession}
+                  className="shrink-0 !h-10 !w-10 sm:!h-8 sm:!w-8"
+                  aria-label="新对话"
+                />
+              </Tooltip>
+              {(cloudBrowserAvailable || cloudBrowser.session) && <CloudBrowserToggle open={cloudBrowser.open} onToggle={cloudBrowser.toggle} className="shrink-0" />}
+            </div>
           )}
-          {agent.model_name ? (
-            <Tag color="blue" className="hidden sm:inline-block shrink-0 text-xs">{agent.model_name}</Tag>
-          ) : (
-            <Tag className="hidden sm:inline-block shrink-0 text-xs">默认模型</Tag>
-          )}
-          <Tooltip title="删除对话">
-            <Button
-              danger
-              icon={<DeleteOutlined />}
-              onClick={handleDeleteChat}
-              disabled={!activeSessionId}
-              className="ml-auto shrink-0 !h-10 !w-10 sm:!h-8 sm:!w-8"
-              aria-label="删除对话"
-            />
-          </Tooltip>
-          <Tooltip title="新对话">
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={handleNewChat}
-              loading={creatingSession}
-              className="shrink-0 !h-10 !w-10 sm:!h-8 sm:!w-8"
-              aria-label="新对话"
-            />
-          </Tooltip>
-          {(cloudBrowserAvailable || cloudBrowser.session) && <CloudBrowserToggle open={cloudBrowser.open} onToggle={cloudBrowser.toggle} className="shrink-0" />}
         </div>
       )}
 
-      {/* Main content: sidebar + chat area */}
-      <div className="relative flex min-h-0 flex-1 overflow-clip">
-        {/* Config sidebar (history for all, admin config for admins) */}
-        {agentId && (
-          <AgentConfigSidebar agentId={agentId} onAgentUpdated={() => loadAgent(true)} />
-        )}
+      {agentId && (
+        <AgentConfigSidebar agentId={agentId} className="col-start-1 row-start-2" onAgentUpdated={() => loadAgent(true)} />
+      )}
 
-        {/* Chat area */}
+      <div className="relative col-start-2 row-start-2 flex min-h-0 min-w-0 overflow-clip">
         <ChatWindow
           cloudBrowser={cloudBrowser}
           cloudBrowserAvailable={cloudBrowserAvailable}

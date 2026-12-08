@@ -175,10 +175,12 @@ export default function SandboxFilePanel({ workspaceId }: SandboxFilePanelProps)
       {/* Toggle button */}
       <Tooltip title={collapsed ? '打开沙箱文件' : '收起沙箱文件'}>
         <button
+          aria-label={collapsed ? '打开沙箱文件' : '收起沙箱文件'}
+          aria-expanded={!collapsed}
           onClick={() => setCollapsed(!collapsed)}
           className={cn(
             'absolute top-1/2 -translate-y-1/2 z-20 flex items-center justify-center',
-            'w-6 h-16 rounded-l-md border border-r-0 border-border bg-card hover:bg-muted transition',
+            'h-12 w-6 rounded-l-lg bg-muted-foreground/15 transition-colors hover:bg-muted-foreground/25 focus-visible:outline-offset-[-2px]',
             'text-muted-foreground hover:text-foreground',
             collapsed ? 'right-0' : '-left-6',
           )}

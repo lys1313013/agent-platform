@@ -12,6 +12,7 @@ import type { SectionKey } from './agent-config/types';
 
 interface AgentConfigSidebarProps {
   agentId: string;
+  className?: string;
   onAgentUpdated?: () => void;
 }
 
@@ -20,12 +21,13 @@ export default function AgentConfigSidebar(props: AgentConfigSidebarProps) {
   return <AgentConfigSidebarSession key={`${scope}:${props.agentId}`} {...props} />;
 }
 
-function AgentConfigSidebarSession({ agentId, onAgentUpdated }: AgentConfigSidebarProps) {
+function AgentConfigSidebarSession({ agentId, className, onAgentUpdated }: AgentConfigSidebarProps) {
   const { message } = App.useApp();
   const config = useAgentConfigData(agentId, { success: message.success, error: message.error, onUpdated: onAgentUpdated });
   const isNarrow = useMediaQuery('(max-width: 767px)');
   const [activeSection, setActiveSection] = useState<SectionKey | null>('overview');
   const [sidebarExpanded, setSidebarExpanded] = useState(() => window.matchMedia('(min-width: 1280px)').matches);
+  const inlinePanelOpen = !isNarrow && sidebarExpanded && activeSection !== null;
   const toggleSection = (key: SectionKey) => {
     if (sidebarExpanded && activeSection === key) {
       setSidebarExpanded(false);
@@ -47,10 +49,13 @@ function AgentConfigSidebarSession({ agentId, onAgentUpdated }: AgentConfigSideb
   </div>;
   return (
     <AgentConfigContext.Provider value={config}>
-      <div
+      <aside
+        aria-label="智能体配置"
+        data-inline-agent-config={inlinePanelOpen || undefined}
         className={cn(
-          'flex flex-shrink-0 border-r border-border bg-card overflow-hidden',
-          !isNarrow && sidebarExpanded && activeSection ? 'w-[320px] xl:w-[380px]' : 'w-11',
+          'flex min-h-0 shrink-0 overflow-hidden',
+          inlinePanelOpen ? 'w-[320px] xl:w-[380px]' : 'w-11',
+          className,
         )}
       >
         {/* Icon rail */}
@@ -222,11 +227,11 @@ function AgentConfigSidebarSession({ agentId, onAgentUpdated }: AgentConfigSideb
         </div>
 
         {config.dirty && !sidebarExpanded && <span className="sr-only">有未保存的配置</span>}
-        {!isNarrow && sidebarExpanded && activeSection && panel}
+        {inlinePanelOpen && panel}
         <Drawer aria-label="智能体配置" destroyOnHidden open={isNarrow && sidebarExpanded && !!activeSection} onClose={closePanel} placement="left" size="min(380px, 100vw)" closable={false} styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}>
           {panel}
         </Drawer>
-      </div>
+      </aside>
     </AgentConfigContext.Provider>
   );
 }

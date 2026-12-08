@@ -9,6 +9,7 @@
 }
 
 .cloud-browser-panel {
+  @apply bg-muted dark:bg-card;
   display: flex;
   flex-direction: column;
   container-type: inline-size;
@@ -19,7 +20,6 @@
     calc(100% - min(21rem, 40%) - var(--chat-browser-divider-width))
   );
   flex: 0 0 auto;
-  background: hsl(var(--background));
 }
 
 .chat-browser-resize-handle {
@@ -37,16 +37,24 @@
 
 .chat-browser-resize-handle::before {
   position: absolute;
-  inset: 0 auto 0 calc(50% - 0.5px);
-  width: 1px;
-  background: color-mix(in srgb, hsl(var(--muted-foreground)) 40%, hsl(var(--border)));
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 28px;
+  border-radius: 999px;
+  background: hsl(var(--muted-foreground) / 0.55);
+  transform: translate(-50%, -50%);
   content: '';
 }
 
-.chat-browser-resize-handle:hover::before,
+.chat-browser-resize-handle:hover::before {
+  background: hsl(var(--muted-foreground));
+}
+
 .chat-browser-resize-handle:focus-visible::before,
 .chat-browser-resize-handle[data-dragging]::before {
-  background: hsl(var(--muted-foreground));
+  background: hsl(var(--primary));
+  box-shadow: 0 0 0 3px hsl(var(--primary) / 0.25);
 }
 
 .chat-window-with-browser:has(.chat-browser-resize-handle[data-dragging]) {
@@ -74,7 +82,6 @@
     min-width: 0;
     height: min(48%, 30rem);
     min-height: min(11rem, 44%);
-    border-bottom: 1px solid hsl(var(--border));
     overflow: auto;
   }
 
@@ -91,8 +98,7 @@
   justify-content: space-between;
   gap: 0.5rem;
   min-width: 0;
-  padding: 0 0.5rem 0 0.75rem;
-  border-bottom: 1px solid hsl(var(--border));
+  padding-inline: 0.75rem;
   color: hsl(var(--foreground));
 }
 

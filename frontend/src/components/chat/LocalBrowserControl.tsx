@@ -48,7 +48,7 @@ export default function LocalBrowserControl({ sessionId, streaming, available, o
   }
   if (!available && !state?.sessions.length) return null;
   return <div className="mb-2 space-y-2">
-    <Space wrap><Button size="small" onClick={() => setOpen(true)}>本地浏览器{persistent ? ' · 持续授权' : selected ? ' · 本轮启用' : ''}</Button>
+    <Space wrap><Button size="small" color="default" variant="filled" onClick={() => setOpen(true)}>本地浏览器{persistent ? ' · 持续授权' : selected ? ' · 本轮启用' : ''}</Button>
       {persistent && <><Tag color="green">任意公开网站 · 普通操作免确认</Tag><Button size="small" disabled={streaming} onClick={() => { setPaused(true); setSelected(false); }}>本轮不使用</Button></>}
       {state?.sessions.map(s => <Space key={s.id}><Tag>{s.state === 'active' ? '浏览器运行中' : s.state}</Tag><Button size="small" danger loading={busy} onClick={() => action(() => localBrowserApi.stop(s.id))}>停止浏览器</Button>
         {s.state === 'interrupted' && <Button size="small" onClick={() => modal.confirm({ title: '确认本地任务已清理', content: '请先断开扩展，并在本地核对操作结果、关闭遗留任务窗口。确认后才会释放设备占用，不会重放操作。', onOk: () => action(() => localBrowserApi.cleanup(s.id)) })}>确认已清理</Button>}</Space>)}

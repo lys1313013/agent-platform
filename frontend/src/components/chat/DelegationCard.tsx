@@ -60,13 +60,15 @@ export default function DelegationCard({ delegation }: Props) {
   const hasResult = !!delegation.result;
 
   return (
-    <div className="rounded-lg border border-border/60 bg-muted/30 overflow-hidden">
+    <div className="overflow-hidden rounded-xl bg-muted dark:bg-card">
       {/* Header — always visible */}
-      <div
-        className="flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-muted/50 transition-colors"
+      <button
+        type="button"
+        aria-expanded={expanded}
+        className="flex w-full items-center justify-between gap-2 rounded-t-xl px-3 py-2 text-left transition-colors hover:bg-muted-foreground/10 focus-visible:outline-offset-[-2px]"
         onClick={() => setExpanded(!expanded)}
       >
-        <div className="flex items-center gap-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-base">{icon}</span>
           <span className="text-sm font-medium">
             委派给「{delegation.child_agent_name}」
@@ -90,11 +92,11 @@ export default function DelegationCard({ delegation }: Props) {
               {durationText}
             </span>
           )}
-        </div>
+        </span>
         <span className="text-muted-foreground text-xs">
           {expanded ? <DownOutlined /> : <RightOutlined />}
         </span>
-      </div>
+      </button>
 
       {/* Task summary — always visible */}
       <div className="px-3 pb-2 text-xs text-muted-foreground">
@@ -105,7 +107,7 @@ export default function DelegationCard({ delegation }: Props) {
 
       {/* Expanded content */}
       {expanded && (
-        <div className="border-t border-border/40 px-3 py-2 space-y-2">
+        <div className="space-y-2 px-3 pb-3 pt-2">
           {/* Thinking */}
           {hasThinking && (
             <Collapse
