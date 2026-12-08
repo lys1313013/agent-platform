@@ -2420,6 +2420,7 @@ class CloudBrowserSession(Base):
     tenant_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
     agent_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
     chat_session_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    node_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     request_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
     request_digest: Mapped[str] = mapped_column(String(64))
     current_origin: Mapped[str | None] = mapped_column(String(512))

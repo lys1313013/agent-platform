@@ -17,7 +17,9 @@ import docker
 import httpx
 from docker.errors import DockerException, NotFound
 from egress import parse_dns_servers
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from identity import load_node_id
 from profile_store import (
     MAX_ARCHIVE_BYTES,
     PROFILE_DIRNAME,
@@ -47,6 +49,8 @@ MAX_FRAME = 16 * 1024 * 1024
 STATE = Path(os.getenv("CLOUD_BROWSER_NODE_STATE_DIR", "/var/lib/cloud-browser"))
 TERMINAL = STATE / "terminal"
 TERMINAL.mkdir(exist_ok=True, parents=True, mode=0o700)
+NODE_ID = str(load_node_id(STATE))
+NODE_ID_HEADER = "X-Cloud-Browser-Node-ID"
 PROFILE_STORE = ProfileStore.from_env()
 PROFILE_LABEL = "com.aio.cloud-browser.profile"
 USER_LABEL = "com.aio.cloud-browser.user"
@@ -376,6 +380,14 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+@app.middleware("http")
+async def check_node_identity(request: Request, call_next):
+    expected = request.headers.get(NODE_ID_HEADER, NODE_ID)
+    if expected != NODE_ID and authorized(request.headers.get("Authorization")):
+        return JSONResponse({"detail": {"code": "cloud_browser_other_node"}}, status_code=409)
+    return await call_next(request)
+
+
 class Epoch(BaseModel):
     epoch: int = Field(ge=1, le=2**31 - 1)
 
@@ -569,7 +581,7 @@ def profile_storage_available() -> bool:
 async def profile_capability(authorization: str | None = Header(None)):
     if not authorized(authorization):
         fail("cloud_browser_node_unauthorized", 401)
-    return {"persistence_available": profile_storage_available()}
+    return {"persistence_available": profile_storage_available(), "node_id": NODE_ID}
 
 
 def delete_profile(identity):
@@ -609,6 +621,9 @@ async def stream(
     websocket: WebSocket, session_id: UUID, role: Literal["view", "control"], epoch: int
 ):
     if not authorized(websocket.headers.get("Authorization")) or not (0 < epoch < 2**31):
+        await websocket.close(1008)
+        return
+    if websocket.headers.get(NODE_ID_HEADER, NODE_ID) != NODE_ID:
         await websocket.close(1008)
         return
     try:

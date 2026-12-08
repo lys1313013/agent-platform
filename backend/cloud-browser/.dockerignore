@@ -5,6 +5,7 @@
 node/**
 !node/app.py
 !node/egress.py
+!node/identity.py
 !node/profile_store.py
 !worker/
 worker/**

@@ -22,6 +22,7 @@ async def open_browser(db: AsyncSession, chat_id: UUID, user_id: UUID, request_i
     runtime = service.get_runtime()
     if not runtime.enabled:
         raise HTTPException(404, {"code": "cloud_browser_disabled"})
+    node_id = await service.current_node_id()
 
     chat = await service._locked_chat(db, chat_id, user_id)
     await service._chat_tenant(db, chat, user_id)
@@ -32,6 +33,7 @@ async def open_browser(db: AsyncSession, chat_id: UUID, user_id: UUID, request_i
     ).execution_options(populate_existing=True))
     if row is None:
         row = await service.reserve(db, user_id, chat_id, request_id, ["*"], None)
+    service.require_current_node(row, node_id)
     row = await service.owned_session(db, row.id, user_id, lock=True)
     if service.expired(row.expires_at) and row.status not in {"closed", "closing"}:
         session_id, old_epoch = row.id, row.control_epoch

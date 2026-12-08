@@ -4,7 +4,8 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
@@ -15,6 +16,7 @@ from websockets.exceptions import InvalidStatus, WebSocketException
 
 WIRE_LOG = logging.getLogger("cloud_browser_runtime.wire")
 WIRE_LOG.disabled = True
+NODE_ID_HEADER = "X-Cloud-Browser-Node-ID"
 
 
 class CloudBrowserRuntimeError(RuntimeError):
@@ -24,11 +26,12 @@ class CloudBrowserRuntimeError(RuntimeError):
         super().__init__(code)
 
 
-@dataclass(frozen=True)
+@dataclass
 class CloudBrowserRuntime:
     enabled: bool
     base_url: str
-    token: str
+    token: str = field(repr=False)
+    _node_id: UUID | None = field(default=None, init=False, repr=False)
 
     def _check(self) -> None:
         if not self.enabled:
@@ -52,17 +55,38 @@ class CloudBrowserRuntime:
         except (ValueError, AttributeError, TypeError) as exc:
             raise CloudBrowserRuntimeError("cloud_browser_invalid_session", 400) from exc
 
-    async def _post(self, session_id: str, action: str, data: dict[str, Any]) -> dict[str, Any]:
+    async def node_id(self) -> UUID:
         self._check()
-        path = f"/sessions/{self._session_key(session_id)}/{action}"
+        if self._node_id is None:
+            try:
+                capabilities = await self._request(
+                    "GET", "/profiles/capability", timeout=httpx.Timeout(10, connect=3),
+                )
+                node_id = UUID(capabilities["node_id"])
+            except (AttributeError, KeyError, TypeError, ValueError) as error:
+                raise CloudBrowserRuntimeError("cloud_browser_node_identity_unavailable") from error
+            if self._node_id is None:
+                # Keep this process pinned to the node it identified even if the URL changes targets.
+                self._node_id = node_id
+        return self._node_id
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if self._node_id is not None:
+            headers[NODE_ID_HEADER] = str(self._node_id)
+        return headers
+
+    async def _request(
+        self, method: str, path: str, *, timeout: httpx.Timeout, data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(
                 base_url=self.base_url,
-                headers={"Authorization": f"Bearer {self.token}"},
+                headers=self._headers(),
                 trust_env=False,
-                timeout=httpx.Timeout(65, connect=5),
+                timeout=timeout,
             ) as client:
-                response = await client.post(path, json=data)
+                response = await client.request(method, path, json=data)
             result = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise CloudBrowserRuntimeError("cloud_browser_node_unavailable") from exc
@@ -76,6 +100,12 @@ class CloudBrowserRuntime:
                 response.status_code,
             )
         return result
+
+    async def _post(self, session_id: str, action: str, data: dict[str, Any]) -> dict[str, Any]:
+        self._check()
+        path = f"/sessions/{self._session_key(session_id)}/{action}"
+        await self.node_id()
+        return await self._request("POST", path, timeout=httpx.Timeout(65, connect=5), data=data)
 
     async def ensure(
         self,
@@ -135,11 +165,13 @@ class CloudBrowserRuntime:
         if role not in {"view", "control"} or not isinstance(epoch, int):
             raise CloudBrowserRuntimeError("cloud_browser_invalid_stream", 400)
         url = urlsplit(self.base_url)
+        session_key = self._session_key(session_id)
+        await self.node_id()
         endpoint = urlunsplit(
             (
                 "wss" if url.scheme == "https" else "ws",
                 url.netloc,
-                f"{url.path.rstrip('/')}/sessions/{self._session_key(session_id)}/streams/{role}",
+                f"{url.path.rstrip('/')}/sessions/{session_key}/streams/{role}",
                 f"epoch={epoch}",
                 "",
             )
@@ -147,7 +179,7 @@ class CloudBrowserRuntime:
         try:
             socket = await connect(
                 endpoint,
-                additional_headers={"Authorization": f"Bearer {self.token}"},
+                additional_headers=self._headers(),
                 proxy=None,
                 logger=WIRE_LOG,
                 max_size=16 * 1024 * 1024,
@@ -166,8 +198,13 @@ class CloudBrowserRuntime:
             await socket.close()
 
 
+@lru_cache(maxsize=8)
+def _runtime(enabled: bool, base_url: str, token: str) -> CloudBrowserRuntime:
+    return CloudBrowserRuntime(enabled=enabled, base_url=base_url, token=token)
+
+
 def get_runtime() -> CloudBrowserRuntime:
-    return CloudBrowserRuntime(
+    return _runtime(
         enabled=os.getenv("CLOUD_BROWSER_ENABLED", "").lower() in {"1", "true", "yes", "on"},
         base_url=os.getenv("CLOUD_BROWSER_NODE_URL", "").rstrip("/"),
         token=os.getenv("CLOUD_BROWSER_NODE_TOKEN", ""),

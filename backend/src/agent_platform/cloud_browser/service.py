@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_platform.browser.security import origin
@@ -75,6 +75,18 @@ def unavailable(error: CloudBrowserRuntimeError) -> HTTPException:
     return HTTPException(error.status_code, {"code": error.code})
 
 
+async def current_node_id() -> UUID:
+    try:
+        return await get_runtime().node_id()
+    except CloudBrowserRuntimeError as error:
+        raise unavailable(error) from error
+
+
+def require_current_node(session: CloudBrowserSession, node_id: UUID) -> None:
+    if session.status != "closed" and session.node_id != node_id:
+        raise HTTPException(409, {"code": "cloud_browser_other_node"})
+
+
 @asynccontextmanager
 async def user_db(user_id: UUID) -> AsyncIterator[AsyncSession]:
     async with get_session_factory()() as db:
@@ -83,8 +95,10 @@ async def user_db(user_id: UUID) -> AsyncIterator[AsyncSession]:
 
 
 async def _load(db: AsyncSession, session_id: UUID, user_id: UUID, *, lock: bool = False) -> CloudBrowserSession:
+    node_id = await current_node_id()
     stmt = select(CloudBrowserSession).where(
-        CloudBrowserSession.id == session_id, CloudBrowserSession.user_id == user_id
+        CloudBrowserSession.id == session_id, CloudBrowserSession.user_id == user_id,
+        or_(CloudBrowserSession.node_id == node_id, CloudBrowserSession.status == "closed"),
     )
     if lock:
         stmt = stmt.with_for_update()
@@ -193,6 +207,7 @@ async def reserve(
 
     if not get_runtime().enabled:
         raise HTTPException(404, {"code": "cloud_browser_disabled"})
+    node_id = await current_node_id()
     origins = normalize_origins(origins)
     chat = await _locked_chat(db, chat_id, user_id)
     tenant_id = await _chat_tenant(db, chat, user_id)
@@ -206,6 +221,7 @@ async def reserve(
         CloudBrowserSession.tenant_id == tenant_id, CloudBrowserSession.request_id == request_id,
     ))
     if prior:
+        require_current_node(prior, node_id)
         if prior.request_digest != fingerprint:
             raise HTTPException(409, "请求标识已用于不同的云浏览器参数")
         return prior
@@ -218,6 +234,8 @@ async def reserve(
         profile = await default_profile(db, tenant_id, user_id)
     active_status = CloudBrowserSession.status != "closed"
     active = await db.scalar(matches.where(active_status).with_for_update())
+    if active:
+        require_current_node(active, node_id)
     if active and active.status == "reserved" and expired(active.expires_at):
         active.status, active.reason = "closed", "expired"
         await db.flush()
@@ -226,6 +244,7 @@ async def reserve(
         previous = await db.scalar(select(CloudBrowserSession).where(
             CloudBrowserSession.user_id == user_id, CloudBrowserSession.tenant_id == tenant_id,
             CloudBrowserSession.status == "preview",
+            CloudBrowserSession.node_id == node_id,
             CloudBrowserSession.run_id.in_(select(ChatRun.id).where(
                 ChatRun.user_id == user_id, ChatRun.status == "completed", ChatRun.stop_requested.is_(False),
             )),
@@ -258,6 +277,7 @@ async def reserve(
         raise HTTPException(429, {"code": "cloud_browser_quota_exceeded"})
     session = CloudBrowserSession(
         id=uuid4(), user_id=user_id, tenant_id=tenant_id, agent_id=chat.agent_id, chat_session_id=chat.id,
+        node_id=node_id,
         request_id=request_id, request_digest=fingerprint, origins=origins, profile_id=profile.id,
         status="reserved", control="agent", control_epoch=1, expires_at=now() + RESERVATION_TTL,
     )
@@ -267,8 +287,10 @@ async def reserve(
 
 
 async def current(db: AsyncSession, chat_id: UUID, user_id: UUID) -> dict | None:
+    node_id = await current_node_id()
     matches = select(CloudBrowserSession).where(
         CloudBrowserSession.chat_session_id == chat_id, CloudBrowserSession.user_id == user_id,
+        or_(CloudBrowserSession.node_id == node_id, CloudBrowserSession.status == "closed"),
     )
     session = await db.scalar(matches.order_by(
         (CloudBrowserSession.status == "closed"), CloudBrowserSession.created_at.desc()

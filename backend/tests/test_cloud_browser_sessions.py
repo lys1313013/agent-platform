@@ -39,7 +39,8 @@ def browser_node(monkeypatch, engine):
         return {"epoch": epoch, "mode": mode}
 
     node = SimpleNamespace(
-        enabled=True, ensure=AsyncMock(return_value={"status": "ready", "epoch": 1}),
+        enabled=True, node_id=AsyncMock(return_value=uuid4()),
+        ensure=AsyncMock(return_value={"status": "ready", "epoch": 1}),
         command=AsyncMock(return_value={"status": "ready"}),
         set_control=AsyncMock(side_effect=control_ack), stop=AsyncMock(return_value={"status": "stopped"}),
         health=AsyncMock(), set_origins=AsyncMock(), persistence_available=AsyncMock(return_value=True),

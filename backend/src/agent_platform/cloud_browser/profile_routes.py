@@ -74,9 +74,10 @@ async def create_profile(body: NewProfile, user: CurrentUser, db: DbSession) -> 
 
 @router.delete("/{profile_id}", status_code=204)
 async def delete_profile(profile_id: UUID, user: CurrentUser, db: DbSession) -> Response:
-    from agent_platform.cloud_browser.service import stop
+    from agent_platform.cloud_browser.service import current_node_id, stop
 
     tenant_id, user_id = user.tenant_id, user.id
+    node_id = await current_node_id()
     row = await owned_profile(db, profile_id, tenant_id, user_id)
     if row.status == "deleted":
         return Response(status_code=204)
@@ -89,6 +90,7 @@ async def delete_profile(profile_id: UUID, user: CurrentUser, db: DbSession) -> 
         CloudBrowserSession.tenant_id == tenant_id,
         CloudBrowserSession.user_id == user_id,
         CloudBrowserSession.status != "closed",
+        CloudBrowserSession.node_id == node_id,
     ))
     for session_id in attached:
         await stop(session_id, user_id, reason="profile_revoked", check_access=False)

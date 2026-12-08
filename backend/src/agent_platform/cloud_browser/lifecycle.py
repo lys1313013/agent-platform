@@ -40,9 +40,11 @@ async def _maintain_user(app: FastAPI, user_id: UUID, failures: dict[UUID, int])
     pending: list[ChatRun] = []
     uncertain: list[tuple[UUID, UUID, int]] = []
     health_checks: dict[UUID, tuple[int, str | None]] = {}
+    node_id = await service.current_node_id()
     async with service.user_db(user_id) as db:
         sessions = (await db.scalars(select(CloudBrowserSession).where(
             CloudBrowserSession.user_id == user_id, CloudBrowserSession.status != "closed",
+            CloudBrowserSession.node_id == node_id,
         ))).all()
         for row in sessions:
             if row.status == "closing":
@@ -146,6 +148,8 @@ async def _maintain(app: FastAPI) -> None:
     failures: dict[UUID, int] = {}
     while True:
         try:
+            # Resolve once before scanning users so an unavailable node cannot fan out retries.
+            await get_runtime().node_id()
             async with get_session_factory()() as db:
                 users = (await db.scalars(select(User.id))).all()
             checked: set[UUID] = set()

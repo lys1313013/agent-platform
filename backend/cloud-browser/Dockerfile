@@ -18,7 +18,7 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && useradd --uid 10001 --gid browser --create-home browser \
     && chmod -R a+rx /opt/pw-browsers
 
-COPY node/app.py node/egress.py node/profile_store.py ./
+COPY node/app.py node/egress.py node/identity.py node/profile_store.py ./
 COPY worker/browser.py worker/worker.py worker/release_input.py worker/entrypoint.sh \
     worker/openbox-rc.xml worker/chromium-seccomp.json ./
 COPY worker/chromium-policy.json /etc/chromium/policies/managed/aio.json

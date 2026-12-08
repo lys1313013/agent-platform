@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -10,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from agent_platform.cloud_browser import manual, service, viewer
+from agent_platform.cloud_browser import lifecycle, manual, service, viewer
 from agent_platform.cloud_browser.models import CloudBrowserRunGrant
 from agent_platform.cloud_browser.runtime import CloudBrowserRuntimeError
 from agent_platform.core import chat_runs
@@ -64,6 +65,47 @@ async def test_open_is_a_real_unbound_browser_and_idempotent(db_session, browser
         str(session_id), 1, ["*"], str(row.profile_id), tenant_id=str(tenant_id), user_id=str(chat.user_id),
     )
     browser_node.set_control.assert_awaited_once_with(str(session_id), 2, "human")
+
+
+async def test_only_the_session_node_can_reap_a_browser(db_session, browser_node, monkeypatch):
+    db = db_session
+    node_id = await browser_node.node_id()
+    monkeypatch.setattr(lifecycle, "get_runtime", lambda: browser_node)
+    chat, _ = await _chat(db)
+    chat_id, user_id = chat.id, chat.user_id
+    state = await _open(db, chat)
+    session_id = UUID(state["session_id"])
+    row = await db.get(CloudBrowserSession, session_id)
+    assert row.node_id == node_id
+
+    # A different node has no worker for this session, even though the owner is healthy.
+    browser_node.node_id.return_value = uuid4()
+    browser_node.health.side_effect = CloudBrowserRuntimeError("cloud_browser_worker_lost", 409)
+    failures = {}
+    for _ in range(3):
+        await lifecycle._maintain_user(None, user_id, failures)
+    browser_node.health.assert_not_awaited()
+    browser_node.stop.assert_not_awaited()
+    assert await service.current(db, chat_id, user_id) is None
+
+    with pytest.raises(HTTPException) as error:
+        await manual.open_browser(db, chat_id, user_id, uuid4())
+    assert error.value.detail == {"code": "cloud_browser_other_node"}
+    await db.rollback()
+    with pytest.raises(HTTPException) as error:
+        await service.stop(session_id, user_id)
+    assert error.value.status_code == 404
+
+    browser_node.node_id.return_value = node_id
+    assert await service.current(db, chat_id, user_id) == state
+    row = await db.get(CloudBrowserSession, session_id)
+    row.expires_at = service.now() - timedelta(seconds=1)
+    await db.commit()
+    browser_node.stop.return_value = {"status": "stopped", "profile_snapshot_status": "saved"}
+    await lifecycle._maintain_user(None, user_id, failures)
+    browser_node.stop.assert_awaited_once_with(str(session_id))
+    closed = await service.current(db, chat_id, user_id)
+    assert (closed["status"], closed["profile_snapshot_status"]) == ("closed", "saved")
 
 
 async def test_parallel_open_only_starts_one_worker(db_session, browser_node):

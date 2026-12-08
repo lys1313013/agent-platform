@@ -1,15 +1,66 @@
 import importlib.util
 from pathlib import Path
+from uuid import uuid4
 
+import httpx
 import pytest
 
-from agent_platform.cloud_browser.runtime import CloudBrowserRuntimeError, get_runtime
+from agent_platform.cloud_browser.runtime import (
+    CloudBrowserRuntime,
+    CloudBrowserRuntimeError,
+    get_runtime,
+)
 
 PROXY_PATH = Path(__file__).resolve().parents[1] / "cloud-browser" / "node" / "egress.py"
 _spec = importlib.util.spec_from_file_location("cloud_browser_egress", PROXY_PATH)
 assert _spec is not None and _spec.loader is not None
 egress = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(egress)
+
+
+def test_node_identity_is_kept_with_its_state_directory(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(PROXY_PATH.parent))
+    from identity import load_node_id
+
+    first = tmp_path / "first"
+    first.mkdir()
+    second = tmp_path / "second"
+    second.mkdir()
+    node_id = load_node_id(first)
+    assert load_node_id(first) == node_id
+    assert load_node_id(second) != node_id
+    assert [entry.name for entry in first.iterdir()] == ["node-id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_identity", [True, False])
+async def test_resolves_node_identity_before_sending_session_commands(monkeypatch, has_identity):
+    node_id = uuid4()
+    requests = []
+
+    def on_request(request):
+        requests.append(request)
+        if request.url.path == "/profiles/capability":
+            assert "X-Cloud-Browser-Node-ID" not in request.headers
+            identity = {"node_id": str(node_id)} if has_identity else {}
+            return httpx.Response(200, json={"persistence_available": True, **identity})
+        assert request.headers["X-Cloud-Browser-Node-ID"] == str(node_id)
+        return httpx.Response(200, json={"status": "stopped"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(on_request), **kwargs))
+    runtime = CloudBrowserRuntime(enabled=True, base_url="http://node.example", token="t" * 32)
+    if not has_identity:
+        with pytest.raises(CloudBrowserRuntimeError, match="cloud_browser_node_identity_unavailable"):
+            await runtime.stop(str(uuid4()))
+        assert [request.url.path for request in requests] == ["/profiles/capability"]
+        return
+
+    assert await runtime.node_id() == node_id
+    assert await runtime.node_id() == node_id
+    session_id = uuid4()
+    assert await runtime.stop(str(session_id)) == {"status": "stopped"}
+    assert [request.url.path for request in requests] == ["/profiles/capability", f"/sessions/{session_id}/stop"]
 
 
 @pytest.mark.parametrize(

@@ -108,7 +108,8 @@ async def test_postgres_handoff_reserves_new_run_under_original_chat_tenant(db_s
     from agent_platform.db.models import Agent, Message, Session, Tenant, TenantMembership, User
 
     monkeypatch.setenv("CLOUD_BROWSER_ENABLED", "1")
-    monkeypatch.setattr(service, "get_runtime", lambda: SimpleNamespace(enabled=True))
+    node_runtime = SimpleNamespace(enabled=True, node_id=AsyncMock(return_value=uuid4()))
+    monkeypatch.setattr(service, "get_runtime", lambda: node_runtime)
     monkeypatch.setattr(profiles, "persistence_available", AsyncMock(return_value=True))
     db = db_session
     home_id, other_id, user_id, chat_id, agent_id = (uuid4() for _ in range(5))

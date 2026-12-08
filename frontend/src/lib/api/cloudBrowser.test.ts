@@ -37,7 +37,10 @@ describe('cloud browser request construction', () => {
   it.each([
     ['cloud_browser_profile_storage_unavailable', 503, '无法保存登录状态'],
     ['cloud_browser_profile_in_use', 409, '正在其他对话中使用'],
+    ['cloud_browser_profile_busy', 409, '登录资料仍被占用'],
     ['cloud_browser_session_active', 409, '当前对话已有云端浏览器'],
+    ['cloud_browser_other_node', 409, '浏览器在另一个环境运行'],
+    ['cloud_browser_node_identity_unavailable', 503, '无法识别云端浏览器节点'],
   ] as const)('explains opening failure %s', async (code, status, message) => {
     vi.mocked(request).mockRejectedValueOnce(new ApiError(status, 'Generic HTTP error', code));
     await expect(cloudBrowserApi.open('chat', 'request-id', new AbortController().signal)).rejects.toMatchObject({

@@ -40,7 +40,10 @@ const openErrors: Record<string, string> = {
   cloud_browser_disabled: '云端浏览器服务未启用。',
   cloud_browser_profile_storage_unavailable: '云端浏览器暂时无法保存登录状态，请稍后重试。',
   cloud_browser_profile_in_use: '云端浏览器正在其他对话中使用，结束后即可重试。',
+  cloud_browser_profile_busy: '浏览器登录资料仍被占用，等原浏览器退出后再重试。',
   cloud_browser_session_active: '当前对话已有云端浏览器，请等待任务完成或停止浏览器后重试。',
+  cloud_browser_other_node: '当前对话的浏览器在另一个环境运行，请回到原环境结束后重试。',
+  cloud_browser_node_identity_unavailable: '暂时无法识别云端浏览器节点，请稍后重试。',
   cloud_browser_node_unavailable: '云端浏览器节点暂时无法连接，请稍后重试。',
 };
 

@@ -232,7 +232,7 @@ async def create_stream(
 
 
 async def _authorize(ticket: _Ticket) -> None:
-    from agent_platform.cloud_browser.service import expired
+    from agent_platform.cloud_browser.service import current_node_id, expired
 
     # Check current authorization in one database snapshot. This runs at
     # every handshake boundary and on the relay's revocation timer.
@@ -256,6 +256,7 @@ async def _authorize(ticket: _Ticket) -> None:
             CloudBrowserSession.id == ticket.session_id,
             CloudBrowserSession.user_id == ticket.user_id,
             CloudBrowserSession.tenant_id == ticket.tenant_id,
+            CloudBrowserSession.node_id == await current_node_id(),
             Session.user_id == CloudBrowserSession.user_id,
             Session.agent_id == CloudBrowserSession.agent_id,
             Session.source.in_(("chat", "pet")),

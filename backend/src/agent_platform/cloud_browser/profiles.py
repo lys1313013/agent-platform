@@ -23,9 +23,11 @@ async def _node_profile_request(
     runtime = get_runtime()
     try:
         runtime._check()
+        if method == "POST":
+            await runtime.node_id()
         async with httpx.AsyncClient(
             base_url=runtime.base_url,
-            headers={"Authorization": f"Bearer {runtime.token}"},
+            headers=runtime._headers(),
             trust_env=False,
             timeout=httpx.Timeout(10, connect=3),
         ) as client:

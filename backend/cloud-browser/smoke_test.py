@@ -4,7 +4,7 @@ import asyncio
 import os
 import socket
 from contextlib import closing
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import docker
 import httpx
@@ -13,6 +13,7 @@ from websockets.asyncio.client import connect
 HOST = "cloud-browser-node:8795"
 SESSION_LABEL = "com.aio.cloud-browser.session"
 KIND_LABEL = "com.aio.cloud-browser.kind"
+NODE_ID_HEADER = "X-Cloud-Browser-Node-ID"
 
 
 def assert_container_isolation(session_id: str) -> None:
@@ -73,9 +74,10 @@ async def smoke() -> None:
         base_url=f"http://{HOST}", headers=auth, timeout=70, trust_env=False
     ) as client:
         await ready(client)
-        assert (await client.get("/profiles/capability")).raise_for_status().json() == {
-            "persistence_available": True
-        }
+        capability = (await client.get("/profiles/capability")).raise_for_status().json()
+        assert capability["persistence_available"] is True
+        node_id = str(UUID(capability["node_id"]))
+        client.headers[NODE_ID_HEADER] = auth[NODE_ID_HEADER] = node_id
         created = []
 
         async def post(path: str, **body):
@@ -103,6 +105,8 @@ async def smoke() -> None:
 
         try:
             await open_session(session)
+            wrong_node = await client.post(session + "/stop", headers={NODE_ID_HEADER: str(uuid4())})
+            assert wrong_node.status_code == 409
             assert_container_isolation(session_id)
             await observe(session, 1)
             await rfb(session, "view", 1, auth)

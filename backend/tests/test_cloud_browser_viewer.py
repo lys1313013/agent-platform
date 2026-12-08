@@ -9,7 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -105,6 +105,7 @@ def stream_server(monkeypatch):
     app.dependency_overrides[get_execution_user] = lambda: user
     app.dependency_overrides[get_db] = lambda: DB()
     monkeypatch.setattr(service, "owned_session", owned_session)
+    monkeypatch.setattr(service, "current_node_id", AsyncMock(return_value=uuid4()))
     monkeypatch.setattr(service, "viewer_disconnected", viewer_disconnected, raising=False)
     monkeypatch.setattr(viewer, "get_session_factory", lambda: factory)
     monkeypatch.setattr(viewer, "get_runtime", lambda: SimpleNamespace(enabled=True, open_stream=upstream))
@@ -351,8 +352,11 @@ async def test_stream_authorization_validates_live_tenant_and_revocations(engine
     )
     chat = Session(id=uuid4(), user_id=user.id, agent_id=agent.id)
     profile = CloudBrowserProfile(id=uuid4(), user_id=user.id, tenant_id=tenant.id, name="Profile")
+    node_id = uuid4()
+    monkeypatch.setattr(service, "current_node_id", AsyncMock(return_value=node_id))
     browser = CloudBrowserSession(
         id=uuid4(), user_id=user.id, tenant_id=tenant.id, agent_id=agent.id, chat_session_id=chat.id,
+        node_id=node_id,
         request_id=uuid4(), request_digest="fixture", origins=["*"], profile_id=profile.id,
         status="ready", control="human", control_epoch=13, expires_at=datetime.now(UTC) + timedelta(minutes=5),
     )
