@@ -37,6 +37,8 @@ export interface ChatInputProps {
   onStop?: () => void;
   disabled?: boolean;
   isStreaming?: boolean;
+  /** The submitted draft is visible as a message while awaiting acceptance. */
+  hideSubmittedDraft?: boolean;
   sessionId?: string | null;
   /** Ensures a session exists, creating one if needed. Returns the session id. */
   onEnsureSession?: () => Promise<string | null>;
@@ -68,7 +70,7 @@ function formatSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, cloudBrowserActive, onSend, onStop, disabled, isStreaming, sessionId, onEnsureSession, starterPrompts, onStarterPromptClick, queue, onQueue, onQueueSendNow, onQueueRemove, simple, portal, fixedWorkspace, mentions, context, sendDisabled, stopping, attachmentLimits }: ChatInputProps) {
+export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, cloudBrowserActive, onSend, onStop, disabled, isStreaming, hideSubmittedDraft, sessionId, onEnsureSession, starterPrompts, onStarterPromptClick, queue, onQueue, onQueueSendNow, onQueueRemove, simple, portal, fixedWorkspace, mentions, context, sendDisabled, stopping, attachmentLimits }: ChatInputProps) {
   const [browserSelection, setBrowserSelection] = useState<BrowserSelection | null>(null);
   const tenantId = useAuthStore(s => s.tenantId);
   const username = useAuthStore(s => s.username);
@@ -87,6 +89,7 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
   const setInput = (value: string) => mentions ? mentions.onChange(editMentionDraft(mentions.value, value)) : setLocalInput(value);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const draftHidden = sending && hideSubmittedDraft;
   const limits = attachmentLimits ?? { images: MAX_ATTACHMENTS, files: MAX_ATTACHMENTS, total: MAX_ATTACHMENTS };
   const commandsEnabled = !simple && !portal && !mentions;
   const [isDragging, setIsDragging] = useState(false);
@@ -516,7 +519,7 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
       )}
 
       {/* Image previews */}
-      {!simple && pending.length > 0 && (
+      {!simple && !draftHidden && pending.length > 0 && (
         <div className="mx-auto max-w-3xl mb-3">
           <Image.PreviewGroup>
             <div className="flex flex-wrap gap-3">
@@ -569,7 +572,7 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
       )}
 
       {/* File attachment previews */}
-      {!simple && pendingFiles.length > 0 && (
+      {!simple && !draftHidden && pendingFiles.length > 0 && (
         <div className="mx-auto max-w-3xl mb-3">
           <div className="flex flex-wrap gap-2">
             {pendingFiles.map((p) => (
@@ -689,16 +692,15 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
           disabled={disabled || sending} busy={isStreaming} embedded
         /> : <TextArea
           ref={textareaRef}
-          value={input}
+          value={draftHidden ? '' : input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={simple ? undefined : handlePaste}
           placeholder={
-            simple
-              ? '输入消息...'
-              : isStreaming
-                ? '继续输入，Enter 加入队列'
-                : portal ? '输入你的问题，或分享一个想法…' : '输入消息，Enter 发送'
+            draftHidden ? undefined
+              : simple ? '输入消息...'
+              : isStreaming ? '继续输入，Enter 加入队列'
+              : portal ? '输入你的问题，或分享一个想法…' : '输入消息，Enter 发送'
           }
           autoSize={{ minRows: 1, maxRows: simple ? 4 : 6 }}
           disabled={disabled || sending}

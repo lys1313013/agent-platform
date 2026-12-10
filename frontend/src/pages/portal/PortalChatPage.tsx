@@ -36,7 +36,7 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
   const chatRef = useRef<HTMLDivElement>(null);
   const isMobile = useMobileChatViewport(chatRef);
   const [menuOpen, setMenuOpen] = useState(false);
-  const { sessions, messages, messagesLoading, addMessage, createSession, renameSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
+  const { sessions, messages, messagesLoading, createSession, renameSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
   const { message } = App.useApp();
   const [creatingSession, setCreatingSession] = useState(false);
   const creatingSessionRef = useRef(false);
@@ -48,12 +48,21 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
   const flushNextRef = useRef<() => void>(() => {});
 
   const draftScope = `portal-agent:${agentId}`;
+  const openSession = useCallback((id: string) => {
+    navigate(`/portal/agents/${agentId}/chat/${id}`, { replace: true });
+  }, [agentId, navigate]);
 
-  const { run, stopping, resume, streaming, error, setError, sendTurn, interrupt, cloudBrowser } =
+  const { run, stopping, resume, streaming, error, setError, sendTurn, pendingNewMessage, interrupt, cloudBrowser } =
     useChatStream({
       sessionId: activeSessionId,
       cloudBrowser: true,
-      onEnsureBrowserChat: () => createPortalSession('新对话', captureChatDraftPromotion(draftScope)),
+      onEnsureBrowserChat: () => {
+        const promote = captureChatDraftPromotion(draftScope);
+        return createPortalSession('新对话', id => {
+          promote(id);
+          openSession(id);
+        });
+      },
       desktopChatRoute: `/portal/agents/${agentId}/chat`,
       onDone: (_sid, { flush }) => {
         refreshSessions(agentId);
@@ -64,7 +73,7 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
 
   // Codex-style message queue: while streaming, sent messages are queued and
   // flushed one by one as each turn completes.
-  const handleSendRef = useRef<(content: string, attachments?: ChatAttachment[]) => Promise<void | boolean> | void>();
+  const handleSendRef = useRef<(content: string, attachments?: ChatAttachment[]) => Promise<boolean> | boolean>();
   const { queue, enqueue, remove: removeQueued, clear: clearQueue, flushNext, sendNow: sendQueuedNow } =
     useMessageQueue(
       (content, attachments) => { void handleSendRef.current?.(content, attachments); },
@@ -104,7 +113,7 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
     }
   }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const createPortalSession = useCallback(async (title: string, onCreated?: (id: string) => void) => {
+  const createPortalSession = useCallback(async (title: string, onCreated: ((id: string) => void) | null = openSession) => {
     if (!mountedRef.current || creatingSessionRef.current) return null;
     creatingSessionRef.current = true;
     setCreatingSession(true);
@@ -112,52 +121,45 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
       const id = await createSession(title, agentId);
       if (!id || !mountedRef.current) return null;
       onCreated?.(id);
-      navigate(`/portal/agents/${agentId}/chat/${id}`, { replace: true });
       return id;
     } finally {
       creatingSessionRef.current = false;
       setCreatingSession(false);
     }
-  }, [agentId, createSession, navigate]);
+  }, [agentId, createSession, openSession]);
 
   const handleSend = useCallback(
-    async (content: string, attachments: ChatAttachment[] = [], _files?: unknown, browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => {
+    (content: string, attachments: ChatAttachment[] = [], _files?: unknown, browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => {
       if (!mountedRef.current || !agent || creatingSessionRef.current) return false;
-      let sessionId = browser?.sessionId || activeSessionId;
-
-      if (!sessionId) {
-        const title = content.slice(0, 100) || (attachments.length > 0 ? '文件消息' : '新对话');
-        sessionId = await createPortalSession(title, onSessionCreated);
-      } else if (content.trim()) {
+      const sessionId = browser?.sessionId || activeSessionId;
+      if (sessionId && content.trim()) {
         const session = sessions.find((s) => s.id === sessionId);
         if (session && (!session.title || session.title === '新对话' || session.title === 'New Chat')) {
           renameSession(sessionId, content.slice(0, 100));
         }
       }
-
-      if (!sessionId) {
-        message.error('无法创建会话');
-        return false;
-      }
-
-
-      const accepted = await sendTurn({
+      return sendTurn({
         session_id: sessionId, ...browserAuthorizationFields(browser),
         agent_id: agentId,
         message: content,
         attachments: attachments.length > 0 ? attachments : null,
+      }, {
+        createSession: async () => {
+          const title = content.slice(0, 100) || (attachments.length > 0 ? '文件消息' : '新对话');
+          const id = await createPortalSession(title, null);
+          if (!id && mountedRef.current) message.error('无法创建会话');
+          return id;
+        },
+        prepare: request => {
+          if (!sessionId) {
+            onSessionCreated?.(request.session_id);
+            openSession(request.session_id);
+          }
+          return request;
+        },
       });
-      if (!accepted) return false;
-      addMessage(sessionId, {
-        id: `msg-user-${Date.now()}`,
-        role: 'user',
-        content,
-        attachments: attachments.length > 0 ? attachments : null,
-        created_at: new Date().toISOString(),
-      });
-      return true;
     },
-    [activeSessionId, sessions, agent, agentId, createPortalSession, renameSession, addMessage, message, sendTurn],
+    [activeSessionId, sessions, agent, agentId, createPortalSession, openSession, renameSession, message, sendTurn],
   );
 
   handleSendRef.current = handleSend;
@@ -197,7 +199,7 @@ function PortalAgentChat({ agentId, activeSessionId }: { agentId: string; active
   };
 
   const cloudBrowserAvailable = !!agent?.cloud_browser_enabled;
-  const currentMessages = activeSessionId ? messages[activeSessionId] || [] : [];
+  const currentMessages = activeSessionId ? messages[activeSessionId] || [] : pendingNewMessage ? [pendingNewMessage] : [];
   const conversationTitle = sessions.find(s => s.id === activeSessionId)?.title || agent?.description;
   const agentIcon = agent?.icon || 'robot';
 

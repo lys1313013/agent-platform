@@ -3,7 +3,8 @@ import { useCloudBrowserSession } from './useCloudBrowserSession';
 import { useAuthStore } from '@/stores/authStore';
 import { useChatStore } from '@/stores/chatStore';
 import { chatApi, type ChatRunInfo } from '@/lib/api';
-import type { ChatRequest, StreamingState } from '@/lib/types';
+import { getAuthGeneration, isCurrentAuthGeneration } from '@/lib/authSession';
+import type { ChatDisplayMessage, ChatRequest, StreamingState } from '@/lib/types';
 
 function mergeFileChanges(
   current: import('@/lib/types').FileChangeInfo[],
@@ -36,6 +37,12 @@ export const IDLE_STREAMING: StreamingState = {
 
 /** SSE 事件（后端推送的 JSON 对象，type 字段区分事件类型） */
 export type ChatStreamEvent = Record<string, unknown> & { type?: string };
+
+type ChatTurnRequest = ChatRequest & { session_id: string };
+interface SendTurnOptions {
+  createSession?: () => Promise<string | null>;
+  prepare?: (request: ChatTurnRequest) => ChatTurnRequest;
+}
 
 export interface UseChatStreamOptions {
   sessionId?: string | null;
@@ -72,6 +79,9 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   const [streaming, setStreaming] = useState<StreamingState>(IDLE_STREAMING);
   const [error, setError] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  const [newSubmission, setNewSubmission] = useState<{ generation: number; message: ChatDisplayMessage } | null>(null);
+  const creatingSessionForTurn = useRef(false);
+  const mounted = useRef(true);
   const { desktopChatRoute, cloudBrowser: cloudEnabled } = options;
   const tenantId = useAuthStore((state) => state.tenantId);
   const username = useAuthStore((state) => state.username);
@@ -121,10 +131,14 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   const gotCommandResultRef = useRef(false);
 
   // 页面卸载时主动断开 fetch/SSE，避免后台的阻塞式 Redis XREAD 继续占用连接。
-  useEffect(() => () => {
-    generationRef.current += 1;
-    abortRef.current?.abort();
-    abortRef.current = null;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      generationRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, []);
 
   // 回调走 ref，保持 handleEvent 引用稳定（SSE 回调在流存活期内持续触发）
@@ -164,13 +178,52 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     desktopChatRoute ? `${desktopChatRoute}/${encodeURIComponent(id)}` : undefined
   ), [desktopChatRoute]);
 
-  const sendTurn = useCallback((req: ChatRequest & { session_id: string }) => {
-    const priorRunId = runRef.current?.id;
-    const consume = beginTurn(req.session_id, { flushOnDone: !req.cloud_browser_session_id });
-    priorRunIdRef.current = priorRunId;
-    const controller = chatApi.stream(req, consume, conversationPath(req.session_id));
-    abortRef.current = controller;
-    return controller.accepted;
+  const sendTurn = useCallback(async (req: ChatRequest, options?: SendTurnOptions) => {
+    const generation = getAuthGeneration();
+    const userMessage: ChatDisplayMessage = {
+      id: `msg-user-${crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`,
+      role: 'user',
+      content: req.message,
+      attachments: req.attachments,
+      file_attachments: req.file_attachments,
+      created_at: new Date().toISOString(),
+      sending: true,
+    };
+    try {
+      let sessionId = req.session_id;
+      if (!sessionId && options?.createSession) {
+        if (creatingSessionForTurn.current) return false;
+        creatingSessionForTurn.current = true;
+        setNewSubmission({ generation, message: userMessage });
+        try {
+          sessionId = await options.createSession();
+        } finally {
+          creatingSessionForTurn.current = false;
+          if (mounted.current) {
+            setNewSubmission(current => current?.message.id === userMessage.id ? null : current);
+          }
+        }
+      }
+      if (!sessionId || !mounted.current || !isCurrentAuthGeneration(generation)) return false;
+
+      const request = { ...req, session_id: sessionId };
+      return await useChatStore.getState().submitUserMessage(sessionId, userMessage, () => {
+        const prepared = options?.prepare?.(request) ?? request;
+        const priorRunId = runRef.current?.id;
+        const consume = beginTurn(prepared.session_id, { flushOnDone: !prepared.cloud_browser_session_id });
+        priorRunIdRef.current = priorRunId;
+        const controller = chatApi.stream(prepared, consume, conversationPath(prepared.session_id));
+        abortRef.current = controller;
+        return controller.accepted;
+      });
+    } catch (cause) {
+      if (mounted.current && isCurrentAuthGeneration(generation)) {
+        const error = cause instanceof Error ? cause.message : '发送失败，请重试';
+        setError(error);
+        onErrorRef.current?.(error);
+      }
+      return false;
+    }
   }, [beginTurn, conversationPath]);
 
   const disconnect = useCallback(() => {
@@ -779,6 +832,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     turnSessionIdRef,
     beginTurn,
     sendTurn,
+    pendingNewMessage: newSubmission && isCurrentAuthGeneration(newSubmission.generation) ? newSubmission.message : null,
     interrupt,
     handleEvent,
   };

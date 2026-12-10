@@ -3,7 +3,7 @@ import { CopyOutlined, CheckOutlined, EditOutlined, NodeIndexOutlined, BulbOutli
 import { Button, App, Input, Collapse, Tag, Image } from 'antd';
 import { cn, parseThinkBlocks } from '@/lib/utils';
 import { withImageAuth } from '@/lib/auth';
-import type { Message, ToolCallInfo, DelegationInfo, PersistedConfirmation } from '@/lib/types';
+import type { ChatDisplayMessage, ToolCallInfo, DelegationInfo, PersistedConfirmation } from '@/lib/types';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import CodeBlock from './CodeBlock';
@@ -16,7 +16,7 @@ import FileChangeList from './FileChangeList';
 import { useReasoningVisibility, type ReasoningVisibility } from './useReasoningVisibility';
 
 interface Props {
-  message: Message;
+  message: ChatDisplayMessage;
   onEditResend?: (content: string) => void;
   /** 紧凑模式：窄浮窗（宠物对话）下缩小头像与间距 */
   compact?: boolean;
@@ -453,30 +453,33 @@ export default memo(function ChatMessage({ message: msg, onEditResend, compact, 
               </div>
             ))}
 
-            {/* Actions */}
-            <div
-              className={cn(
-                'chat-message-actions flex w-full items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity',
-                isUser ? 'flex-row-reverse' : 'justify-end',
-              )}
-            >
-              <Button
-                type="text"
-                size="small"
-                icon={copied ? <CheckOutlined /> : <CopyOutlined />}
-                aria-label={copied ? "已复制消息" : "复制消息"}
-                onClick={handleCopy}
-              />
-              {isUser && onEditResend && (
+            {msg.sending ? (
+              <span className="text-xs text-muted-foreground" role="status">发送中</span>
+            ) : (
+              <div
+                className={cn(
+                  'chat-message-actions flex w-full items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity',
+                  isUser ? 'flex-row-reverse' : 'justify-end',
+                )}
+              >
                 <Button
                   type="text"
                   size="small"
-                  icon={<EditOutlined />}
-                  aria-label="编辑并重新发送"
-                  onClick={() => setEditing(true)}
+                  icon={copied ? <CheckOutlined /> : <CopyOutlined />}
+                  aria-label={copied ? "已复制消息" : "复制消息"}
+                  onClick={handleCopy}
                 />
-              )}
-            </div>
+                {isUser && onEditResend && (
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<EditOutlined />}
+                    aria-label="编辑并重新发送"
+                    onClick={() => setEditing(true)}
+                  />
+                )}
+              </div>
+            )}
           </>
         )}
       </div>

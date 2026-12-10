@@ -4,11 +4,11 @@ import CloudBrowserResizeHandle from './CloudBrowserResizeHandle';
 import type { ReactNode } from 'react';
 import { Alert, Button, Spin } from 'antd';
 import type { BrowserAuthorization } from '@/lib/api/cloudBrowser';
-import type { Message } from '@/lib/types';
+import type { ChatDisplayMessage } from '@/lib/types';
 import ChatInput, { type ChatInputProps } from './ChatInput';
 import MessageList, { type MessageListProps } from './MessageList';
 
-interface Props<T extends Message> {
+interface Props<T extends ChatDisplayMessage> {
   messages: Omit<MessageListProps<T>, 'onEditResend'> & {
     onEditResend?: (content: string, browser?: BrowserAuthorization) => void;
   };
@@ -20,7 +20,7 @@ interface Props<T extends Message> {
 }
 
 /** Shared conversation surface; pages own transport and participant scheduling. */
-export default function ChatWindow<T extends Message>({ messages, input, loading, status, cloudBrowserAvailable, cloudBrowser }: Props<T>) {
+export default function ChatWindow<T extends ChatDisplayMessage>({ messages, input, loading, status, cloudBrowserAvailable, cloudBrowser }: Props<T>) {
   const browserSession = cloudBrowser?.session;
   const browserOpen = !!cloudBrowser?.open && (!!cloudBrowserAvailable || !!browserSession);
   const standalone = browserSession?.standalone && browserSession.status === 'ready' && browserSession.control === 'human';
@@ -46,6 +46,7 @@ export default function ChatWindow<T extends Message>({ messages, input, loading
       cloudBrowser={browserAuthorization}
       cloudBrowserActive={browserActive}
       sendDisabled={sendDisabled}
+      hideSubmittedDraft={messages.messages.some(message => message.sending)}
     />
   </div>;
   if (!cloudBrowser) return conversation;

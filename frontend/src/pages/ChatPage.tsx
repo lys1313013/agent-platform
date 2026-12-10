@@ -27,13 +27,13 @@ export default function ChatPage() {
     useChatStore.getState().setActiveSession(urlSessionId || null);
     void useChatStore.getState().refreshSessions();
   }, [urlSessionId]);
-  const { activeSessionId, sessions, messages, messagesLoading, addMessage, createSession, renameSession, deleteSession } = useChatStore();
+  const { activeSessionId, sessions, messages, messagesLoading, createSession, renameSession, deleteSession } = useChatStore();
   const { message, modal } = App.useApp();
   const [creatingSession, setCreatingSession] = useState(false);
   // onDone 需要 flushNext，但 useChatStream 初始化早于 useMessageQueue —— 用 ref 打破循环依赖
   const flushNextRef = useRef<() => void>(() => {});
 
-  const { run, stopping, resume, streaming, error, setError, turnSessionIdRef, sendTurn, interrupt, cloudBrowser } =
+  const { run, stopping, resume, streaming, error, setError, turnSessionIdRef, sendTurn, pendingNewMessage, interrupt, cloudBrowser } =
     useChatStream({
       cloudBrowser: true,
       desktopChatRoute: '/chat',
@@ -80,40 +80,30 @@ export default function ChatPage() {
   flushNextRef.current = flushNext;
 
   const handleSend = useCallback(
-    async (content: string, attachments: ChatAttachment[] = [], fileAttachments: FileAttachmentRef[] = [], browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => {
-      let sessionId = browser?.sessionId || activeSessionId;
-
-      // Create a new session if none is active
-      if (!sessionId) {
-        sessionId = await createSession(content.slice(0, 100));
-        onSessionCreated?.(sessionId);
-        navigate(`/chat/${sessionId}`, { replace: true });
-      } else if (content.trim()) {
+    (content: string, attachments: ChatAttachment[] = [], fileAttachments: FileAttachmentRef[] = [], browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => {
+      const sessionId = browser?.sessionId || activeSessionId;
+      if (sessionId && content.trim()) {
         const session = sessions.find((s) => s.id === sessionId);
         if (session && (!session.title || session.title === '新对话' || session.title === 'New Chat')) {
           renameSession(sessionId, content.slice(0, 100));
         }
       }
-
-      if (!sessionId) {
-        message.error('无法创建会话');
-        return;
-      }
-
-
-      usePetStore.getState().startTask(sessionId, content);
-
-      const accepted = await sendTurn({ session_id: sessionId, ...browserAuthorizationFields(browser), message: content, attachments, file_attachments: fileAttachments, page_context: browser && 'cloudSessionId' in browser ? undefined : buildPageContext() });
-      if (!accepted) return false;
-      addMessage(sessionId, {
-        id: `msg-user-${Date.now()}`,
-        role: 'user',
-        content, attachments, file_attachments: fileAttachments,
-        created_at: new Date().toISOString(),
+      return sendTurn({
+        session_id: sessionId, ...browserAuthorizationFields(browser),
+        message: content, attachments, file_attachments: fileAttachments,
+      }, {
+        createSession: () => createSession(content.slice(0, 100)),
+        prepare: request => {
+          if (!sessionId) {
+            onSessionCreated?.(request.session_id);
+            navigate(`/chat/${request.session_id}`, { replace: true });
+          }
+          usePetStore.getState().startTask(request.session_id, content);
+          return request.cloud_browser_session_id ? request : { ...request, page_context: buildPageContext() };
+        },
       });
-      return true;
     },
-    [activeSessionId, sessions, navigate, createSession, renameSession, addMessage, message, sendTurn],
+    [activeSessionId, sessions, navigate, createSession, renameSession, sendTurn],
   );
 
   handleSendRef.current = handleSend;
@@ -172,7 +162,9 @@ export default function ChatPage() {
     return sid || null;
   };
 
-  const currentMessages = activeSessionId ? messages[activeSessionId] || [] : [];
+  const currentMessages = !urlSessionId && pendingNewMessage
+    ? [pendingNewMessage]
+    : (activeSessionId && messages[activeSessionId]) || [];
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,

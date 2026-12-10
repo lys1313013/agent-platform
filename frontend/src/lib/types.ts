@@ -49,6 +49,9 @@ export interface Message {
   created_at: string;
 }
 
+/** Client-side state for a user message awaiting acceptance. */
+export type ChatDisplayMessage = Message & { sending?: boolean };
+
 export interface FileChangeInfo {
   action: 'created' | 'modified' | 'deleted';
   workspace_id: string;

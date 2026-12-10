@@ -27,7 +27,7 @@ const { Text } = Typography;
 export default function AgentChatPage() {
   const { agentId, sessionId: urlSessionId } = useParams<{ agentId: string; sessionId?: string }>();
   const navigate = useNavigate();
-  const { activeSessionId, sessions, messages, messagesLoading, addMessage, createSession, renameSession, deleteSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
+  const { activeSessionId, sessions, messages, messagesLoading, createSession, renameSession, deleteSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
   const { message, modal } = App.useApp();
   const [creatingSession, setCreatingSession] = useState(false);
   const { agent, agentLoading, loadAgent } = useAgentDetails(agentId, message.error);
@@ -38,7 +38,7 @@ export default function AgentChatPage() {
 
   const draftScope = `agent:${agentId}`;
 
-  const { run, stopping, resume, streaming, error, setError, abortRef, turnSessionIdRef, beginTurn, sendTurn, interrupt, cloudBrowser } =
+  const { run, stopping, resume, streaming, error, setError, abortRef, turnSessionIdRef, beginTurn, sendTurn, pendingNewMessage, interrupt, cloudBrowser } =
     useChatStream({
       cloudBrowser: true,
       onEnsureBrowserChat: () => handleEnsureSession(captureChatDraftPromotion(draftScope)),
@@ -133,54 +133,37 @@ export default function AgentChatPage() {
   }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSend = useCallback(
-    async (content: string, attachments: ChatAttachment[] = [], fileAttachments?: FileAttachmentRef[], browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => {
-      let sessionId = browser?.sessionId || activeSessionId;
-
-      // Create a new session if none is active
-      if (!sessionId) {
-        const hasFiles = attachments.length > 0 || (fileAttachments && fileAttachments.length > 0);
-        const title = content.slice(0, 100) || (hasFiles ? '文件消息' : '新对话');
-        sessionId = await createSession(title, agentId);
-        if (sessionId) {
-          onSessionCreated?.(sessionId);
-          navigate(`/agents/${agentId}/chat/${sessionId}`, { replace: true });
-        }
-      } else if (content.trim()) {
+    (content: string, attachments: ChatAttachment[] = [], fileAttachments?: FileAttachmentRef[], browser?: BrowserAuthorization, onSessionCreated?: (id: string) => void) => {
+      const sessionId = browser?.sessionId || activeSessionId;
+      if (sessionId && content.trim()) {
         // Update session title if it still has a generic default name
         const session = sessions.find((s) => s.id === sessionId);
         if (session && (!session.title || session.title === '新对话' || session.title === 'New Chat')) {
           renameSession(sessionId, content.slice(0, 100));
         }
       }
-
-      if (!sessionId) {
-        message.error('无法创建会话');
-        return;
-      }
-
-
-      usePetStore.getState().startTask(sessionId, content || '文件任务', agentId);
-
-      const accepted = await sendTurn({
+      return sendTurn({
         session_id: sessionId, ...browserAuthorizationFields(browser),
         agent_id: agentId,
         message: content,
         attachments: attachments.length > 0 ? attachments : null,
         file_attachments: fileAttachments && fileAttachments.length > 0 ? fileAttachments : null,
-        page_context: browser && 'cloudSessionId' in browser ? undefined : buildPageContext(),
+      }, {
+        createSession: () => {
+          const hasFiles = attachments.length > 0 || !!fileAttachments?.length;
+          return createSession(content.slice(0, 100) || (hasFiles ? '文件消息' : '新对话'), agentId);
+        },
+        prepare: request => {
+          if (!sessionId) {
+            onSessionCreated?.(request.session_id);
+            navigate(`/agents/${agentId}/chat/${request.session_id}`, { replace: true });
+          }
+          usePetStore.getState().startTask(request.session_id, content || '文件任务', agentId);
+          return request.cloud_browser_session_id ? request : { ...request, page_context: buildPageContext() };
+        },
       });
-      if (!accepted) return false;
-      addMessage(sessionId, {
-        id: `msg-user-${Date.now()}`,
-        role: 'user',
-        content,
-        attachments: attachments.length > 0 ? attachments : null,
-        file_attachments: fileAttachments && fileAttachments.length > 0 ? fileAttachments : null,
-        created_at: new Date().toISOString(),
-      });
-      return true;
     },
-    [activeSessionId, sessions, agentId, navigate, createSession, renameSession, addMessage, message, sendTurn],
+    [activeSessionId, sessions, agentId, navigate, createSession, renameSession, sendTurn],
   );
 
   handleSendRef.current = handleSend;
@@ -265,7 +248,9 @@ export default function AgentChatPage() {
     abortRef.current = controller;
   }, [urlSessionId, agentId, sessionStatus?.label, beginTurn, abortRef]);
 
-  const currentMessages = activeSessionId ? messages[activeSessionId] || [] : [];
+  const currentMessages = !urlSessionId && pendingNewMessage
+    ? [pendingNewMessage]
+    : (activeSessionId && messages[activeSessionId]) || [];
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,

@@ -161,8 +161,18 @@ it('renders room snapshots through the same live renderer and preserves room con
       afterMessages: createElement('button', null, '成员确认'),
     }, input: { simple: true, onSend: vi.fn() },
   }));
-  await act(async () => render(roomMessage));
-  expect(container.textContent).toContain('等待模型响应');
+  vi.useFakeTimers();
+  try {
+    await act(async () => render(roomMessage));
+    await act(async () => vi.advanceTimersByTimeAsync(11000));
+    const waiting = container.querySelector('[role="status"][aria-label="正在等待回复"]');
+    expect(waiting?.querySelector('.anticon-loading')).toBeTruthy();
+    expect(waiting?.textContent).toBe('11 秒');
+    expect(container.textContent).not.toContain('等待模型响应');
+    expect(container.textContent).not.toContain('尚未收到回复内容');
+  } finally {
+    vi.useRealTimers();
+  }
   await act(async () => render({ ...roomMessage, reasoning: [{ id: '0', content: '正在分析条件' }] }));
   expect(container.textContent).toContain('正在分析条件');
   expect(container.querySelector('[aria-expanded]')?.getAttribute('aria-expanded')).toBe('true');

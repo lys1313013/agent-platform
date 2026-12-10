@@ -78,14 +78,9 @@ export default function StreamingMessage({ streaming, compact, workspaceId, reas
       <div className={`chat-message-content flex-1 ${compact ? 'space-y-2' : 'space-y-3'}`}>
         {/* Loading indicator — no content yet */}
         {showLoading && (
-          <div className="space-y-1 py-1 text-muted-foreground" role="status">
-            <div className="flex items-center gap-2">
-              <LoadingOutlined spin />
-              <span className="text-sm">等待模型响应{waitingSeconds > 0 ? ` · ${waitingSeconds} 秒` : '…'}</span>
-            </div>
-            {waitingSeconds >= 10 && (
-              <p className="text-xs">尚未收到回复内容，返回后会实时显示。你也可以停止本次请求。</p>
-            )}
+          <div className="flex items-center gap-2 py-1 text-muted-foreground" role="status" aria-label="正在等待回复">
+            <LoadingOutlined spin aria-hidden="true" />
+            <span className="text-sm" aria-hidden="true">{waitingSeconds} 秒</span>
           </div>
         )}
 

@@ -55,6 +55,32 @@ it('prepends older pages once and retains them when refreshing the latest page',
   expect(useChatStore.getState().hasMoreMessages.active).toBe(false);
 });
 
+it('keeps a new message visible when an older history request returns after acceptance', async () => {
+  const store = useChatStore.getState();
+  let stale!: (value: SessionDetail) => void;
+  let fresh!: (value: SessionDetail) => void;
+  let accept!: (value: boolean) => void;
+  const sent: Message = { id: 'local-id', role: 'user', content: '你好', created_at: '' };
+  vi.mocked(sessionsApi.get)
+    .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { fresh = resolve; }));
+
+  const loading = store.loadSessionMessages('active');
+  const sending = store.submitUserMessage('active', sent, () => new Promise(resolve => { accept = resolve; }));
+  expect(useChatStore.getState().messages.active).toEqual([{ ...sent, sending: true }]);
+
+  accept(true);
+  await sending;
+  stale(history([], false));
+  await vi.waitFor(() => expect(sessionsApi.get).toHaveBeenCalledTimes(2));
+  expect(useChatStore.getState().messages.active).toEqual([{ ...sent, sending: false }]);
+
+  const persisted = { ...sent, id: 'server-id' };
+  fresh({ ...history([], false), messages: [persisted] });
+  await loading;
+  expect(useChatStore.getState().messages.active).toEqual([persisted]);
+});
+
 it('updates pin and archive from server responses and removes a completed delete locally', async () => {
   const store = useChatStore.getState();
   const item = session('active');

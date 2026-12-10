@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { assertAuthGeneration, getAuthGeneration, isCurrentAuthGeneration, onAuthSessionChange } from '@/lib/authSession';
 import { sessionsApi, workspacesApi } from '@/lib/api';
-import type { Session, Message } from '@/lib/types';
+import type { ChatDisplayMessage, Session } from '@/lib/types';
 import type { Workspace } from '@/lib/api';
 
 const SESSION_PAGE_SIZE = 50;
@@ -9,6 +9,7 @@ type SessionFilter = { search?: string; source?: string; pinned_first?: boolean 
 let listRequest = 0;
 let messageRequest = 0;
 const latestMessageRequests = new Map<string, number>();
+const latestSubmissions = new Map<string, Promise<void>>();
 
 function matchesList(session: Session, agentId: string | null, filter: SessionFilter) {
   return (!agentId || agentId === session.agent_id)
@@ -23,7 +24,7 @@ function mergeById<T extends { id: string }>(first: T[], next: T[]): T[] {
 interface ChatState {
   sessions: Session[];
   activeSessionId: string | null;
-  messages: Record<string, Message[]>;
+  messages: Record<string, ChatDisplayMessage[]>;
   isSessionsLoading: boolean;
   hasMoreSessions: boolean;
   sessionListError: boolean;
@@ -51,7 +52,8 @@ interface ChatState {
   deleteSession: (id: string) => Promise<void>;
   setActiveSession: (id: string | null) => void;
   loadSessionMessages: (id: string) => Promise<void>;
-  addMessage: (sessionId: string, msg: Message) => void;
+  addMessage: (sessionId: string, msg: ChatDisplayMessage) => void;
+  submitUserMessage: (sessionId: string, msg: ChatDisplayMessage, send: () => Promise<boolean>) => Promise<boolean>;
   renameSession: (id: string, title: string) => Promise<void>;
   setSessionTitleLocal: (id: string, title: string) => void;
   pinSession: (id: string, isPinned: boolean) => Promise<void>;
@@ -163,6 +165,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   removeSessionLocal: (id) => {
     latestMessageRequests.delete(id);
+    latestSubmissions.delete(id);
     set((state) => ({
       sessionListIds: state.sessionListIds.filter(item => item !== id),
       sessionListOffset: Math.max(0, state.sessionListOffset - Number(state.sessionListIds.includes(id))),
@@ -189,24 +192,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const generation = getAuthGeneration();
     const revision = ++messageRequest;
     latestMessageRequests.set(id, revision);
+    const isCurrent = () => isCurrentAuthGeneration(generation) && latestMessageRequests.get(id) === revision;
     try {
-      const detail = await sessionsApi.get(id);
-      if (!isCurrentAuthGeneration(generation) || latestMessageRequests.get(id) !== revision) return;
-      const { messages: page, has_more_messages: more, ...session } = detail;
-      set(state => {
-        const cached = state.messages[id] ?? [];
-        const start = more && page.length ? cached.findIndex(item => item.id === page[0].id) : -1;
-        const older = start > 0 ? cached.slice(0, start) : [];
-        return {
-          sessions: mergeById(state.sessions, [session]),
-          messages: { ...state.messages, [id]: [...older, ...page] },
-          hasMoreMessages: { ...state.hasMoreMessages, [id]: older.length ? !!state.hasMoreMessages[id] : !!more },
-        };
-      });
+      while (isCurrent()) {
+        // The server assigns its own message IDs. A fresh read after submission
+        // settles can replace the local echo without guessing by content.
+        const submission = latestSubmissions.get(id);
+        if (submission) await submission;
+        if (!isCurrent()) return;
+        if (latestSubmissions.get(id) !== submission) continue;
+        const detail = await sessionsApi.get(id);
+        if (!isCurrent()) return;
+        if (latestSubmissions.get(id) !== submission) continue;
+
+        const { messages: page, has_more_messages: more, ...session } = detail;
+        set(state => {
+          const cached = state.messages[id] ?? [];
+          const start = more && page.length ? cached.findIndex(item => item.id === page[0].id) : -1;
+          const older = start > 0 ? cached.slice(0, start) : [];
+          return {
+            sessions: mergeById(state.sessions, [session]),
+            messages: { ...state.messages, [id]: [...older, ...page] },
+            hasMoreMessages: { ...state.hasMoreMessages, [id]: older.length ? !!state.hasMoreMessages[id] : !!more },
+          };
+        });
+        return;
+      }
     } catch {
       // Leave cached history available while disconnected.
     } finally {
-      if (isCurrentAuthGeneration(generation) && latestMessageRequests.get(id) === revision && get().activeSessionId === id)
+      if (isCurrent() && get().activeSessionId === id)
         set({ messagesLoading: false });
     }
   },
@@ -241,6 +256,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
           : [...existing, msg] },
       };
     });
+  },
+
+  submitUserMessage: async (sessionId, msg, send) => {
+    const generation = getAuthGeneration();
+    const previous = latestSubmissions.get(sessionId);
+    let finish!: () => void;
+    const settled = new Promise<void>(resolve => { finish = resolve; });
+    latestSubmissions.set(sessionId, previous ? previous.then(() => settled) : settled);
+
+    let accepted = false;
+    try {
+      get().addMessage(sessionId, { ...msg, sending: true });
+      accepted = await send();
+      return accepted && isCurrentAuthGeneration(generation);
+    } finally {
+      finish();
+      if (isCurrentAuthGeneration(generation)) {
+        set(state => {
+          const current = state.messages[sessionId];
+          if (!current?.some(item => item.id === msg.id)) return state;
+          const messages = accepted
+            ? current.map(item => item.id === msg.id ? { ...item, sending: false } : item)
+            : current.filter(item => item.id !== msg.id);
+          return { messages: { ...state.messages, [sessionId]: messages } };
+        });
+      }
+    }
   },
 
   renameSession: async (id, title) => {
@@ -306,6 +348,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 onAuthSessionChange(() => {
   listRequest++;
   latestMessageRequests.clear();
+  latestSubmissions.clear();
   useChatStore.setState({ hasMoreSessions: false, sessionListError: false, sessionListIds: [], sessionListOffset: 0, sessionFilter: {},
     sessionListAgent: null, hasMoreMessages: {}, loadingOlderMessages: {}, sessions: [], activeSessionId: null, messages: {}, isSessionsLoading: false, messagesLoading: false, workspaces: [], selectedWorkspaceId: null, isWorkspacesLoading: false });
 });
