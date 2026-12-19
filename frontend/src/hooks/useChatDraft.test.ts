@@ -48,16 +48,21 @@ it('an accepted send in A never clears a newer draft in B', async () => {
 
 it('promotes an unsent draft when uploading creates its session', async () => {
   await render();
-  await act(async () => draft.setText('new draft'));
+  await act(async () => {
+    draft.setText('new draft');
+    draft.setLocalBrowserDeviceId('chrome');
+  });
   const uploading = draft;
   await render('created'); // navigation can render before ensureSession resolves
   await act(async () => uploading.promote('created'));
   expect(draft.text).toBe('new draft');
+  expect(draft.localBrowserDeviceId).toBe('chrome');
   await act(async () => uploading.setFiles([{ localId: 'f', fileName: 'a.txt', fileSize: 1, status: 'done' }]));
   expect(draft.files).toHaveLength(1);
   await render();
   expect(draft.text).toBe('');
   expect(draft.files).toEqual([]);
+  expect(draft.localBrowserDeviceId).toBeUndefined();
 });
 
 it('isolates new conversations for different agents and tenants', async () => {

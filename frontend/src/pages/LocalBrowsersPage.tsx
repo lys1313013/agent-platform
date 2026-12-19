@@ -23,7 +23,7 @@ function Devices() {
   useEffect(() => { void refresh(); const timer = setInterval(() => { void refresh(); }, 5000); return () => clearInterval(timer); }, [refresh]);
   return <div className="min-h-0 flex-1 overflow-y-auto"><div className="page-content mx-auto max-w-3xl space-y-4">
     <Typography.Title level={3}>我的本地浏览器</Typography.Title>
-    <p>连接你的 Chrome 后，智能体可以操作你的本地浏览器。可选择逐轮授权，或开启持续授权，随时停止或撤销。</p>
+    <p>连接你的 Chrome 后，在聊天中选择设备即可让智能体打开网页。设备连接可随时撤销。</p>
     <Alert type="info" showIcon title="先安装 BrowserSkill 官方 Chrome 扩展" description={<span>在扩展的远程连接设置中粘贴下面生成的配对链接。浏览器必须保持运行且联网。<a href="https://github.com/Tencent/BrowserSkill" target="_blank" rel="noreferrer">查看安装说明</a></span>} />
     {error && <Alert type="error" showIcon title={error} action={<Button onClick={refresh}>重试</Button>} />}
     <Button type="primary" loading={busy} onClick={async () => {
@@ -41,7 +41,7 @@ function Devices() {
     </Card>}
     {loading && <Skeleton active paragraph={{ rows: 3 }} />}
     {devices.map(d => <Card key={d.id} size="small" title={d.label} extra={<Tag color={d.online ? 'green' : 'default'}>{d.revoked ? '已撤销' : d.online ? '在线' : '离线'}</Tag>}>
-      <p>设备 {d.id.slice(0, 8)} · {d.persistent_authorized ? '持续授权，直到主动撤销' : '每轮聊天单独授权'}</p>
+      <p>设备 {d.id.slice(0, 8)} · {d.persistent_authorized ? '持续授权，直到主动撤销' : '打开网页免确认，页面操作需确认'}</p>
       <p>连接凭证会自动续期；长时间离线导致凭证过期时需重新配对。</p>
       {d.persistent_authorized && <Alert type="info" className="mb-3" title="任意公开网站 · 普通操作免确认" description="当前用户在本租户的聊天可自动使用此设备。打开、点击和输入无需逐次确认；登录、验证码和支付由你接管。网页内容发送给当前智能体的模型服务。" />}
       {!d.revoked && <Space wrap>

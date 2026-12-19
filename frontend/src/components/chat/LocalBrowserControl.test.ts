@@ -1,10 +1,10 @@
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { App } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import LocalBrowserControl from './LocalBrowserControl';
-import { localBrowserApi, type BrowserState } from '@/lib/api/localBrowser';
+import { localBrowserApi, type BrowserSelection, type BrowserState } from '@/lib/api/localBrowser';
 
 let node: HTMLDivElement;
 let root: Root;
@@ -17,8 +17,18 @@ beforeEach(() => {
   node = document.createElement('div'); document.body.appendChild(node); root = createRoot(node);
 });
 afterEach(async () => { await act(async () => root.unmount()); node.remove(); vi.restoreAllMocks(); });
-const render = (sessionId: string) => act(async () => root.render(createElement(MemoryRouter, null,
-  createElement(App, null, createElement(LocalBrowserControl, { sessionId, available: true, onChange: () => {} })))));
+
+function TestControl({ sessionId, onChange }: {
+  sessionId: string;
+  onChange: (selection: BrowserSelection | null) => void;
+}) {
+  const [deviceId, onDeviceChange] = useState<string | null>();
+  return createElement(LocalBrowserControl, { sessionId, available: true, deviceId, onDeviceChange, onChange });
+}
+
+const render = (sessionId: string, onChange = () => {}, key?: string) => act(async () => root.render(
+  createElement(MemoryRouter, null, createElement(App, null, createElement(TestControl, { sessionId, onChange, key }))),
+));
 
 it('only confirms an explicit click and sends the displayed command digest', async () => {
   vi.spyOn(localBrowserApi, 'state').mockResolvedValue(state);
@@ -47,10 +57,9 @@ it('automatically selects a single persistently authorized device without an ori
     { id: 'trusted', tenant_id: 'tenant-a', label: 'Chrome', online: true, revoked: false, expires_at: '2030-01-01', persistent_authorized: true },
   ] });
   const onChange = vi.fn();
-  await act(async () => root.render(createElement(MemoryRouter, null, createElement(App, null,
-    createElement(LocalBrowserControl, { sessionId: 'session-a', available: true, onChange })))));
-  expect(onChange).toHaveBeenLastCalledWith({ deviceId: 'trusted', urls: [], persistent: true });
-  const pause = [...node.querySelectorAll('button')].find(b => b.textContent === '本轮不使用');
+  await render('session-a', onChange);
+  expect(onChange).toHaveBeenLastCalledWith({ deviceId: 'trusted', persistent: true });
+  const pause = [...node.querySelectorAll('button')].find(b => b.textContent === '停用本地浏览器');
   await act(async () => pause!.click());
   expect(onChange).toHaveBeenLastCalledWith(null);
 });
@@ -61,8 +70,26 @@ it('does not select an untrusted, offline or ambiguous device automatically', as
   const onChange = vi.fn();
   for (const devices of [[{ ...device, persistent_authorized: false }], [{ ...device, online: false }], [device, { ...device, id: 'b' }]]) {
     spy.mockResolvedValue({ ...state, pending: [], devices });
-    await act(async () => root.render(createElement(MemoryRouter, null, createElement(App, null,
-      createElement(LocalBrowserControl, { key: JSON.stringify(devices), sessionId: 'session-a', available: true, onChange })))));
+    await render('session-a', onChange, JSON.stringify(devices));
     expect(onChange).toHaveBeenLastCalledWith(null);
   }
+});
+
+it('activates a paired device on selection without requesting a website list or per-turn approval', async () => {
+  vi.spyOn(localBrowserApi, 'state').mockResolvedValue({ ...state, pending: [], devices: [
+    { id: 'chrome', tenant_id: 'tenant-a', label: 'Chrome', online: true, revoked: false, expires_at: '2030-01-01' },
+  ] });
+  const onChange = vi.fn();
+  await render('session-a', onChange);
+  const open = [...node.querySelectorAll('button')].find(button => button.textContent === '本地浏览器');
+  await act(async () => open!.click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('textarea, input[type="checkbox"]')).toBeNull();
+  const select = dialog.querySelector('[role="combobox"]')!;
+  await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+  const option = [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')]
+    .find(element => element.textContent === 'Chrome · 在线');
+  expect(option).toBeDefined();
+  await act(async () => option!.click());
+  expect(onChange).toHaveBeenLastCalledWith({ deviceId: 'chrome', persistent: false });
 });

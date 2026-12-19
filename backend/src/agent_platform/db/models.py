@@ -2361,7 +2361,7 @@ class BrowserGrant(BrowserOwned, Base):
     chat_run_id: Mapped[UUID | None] = mapped_column(Uuid, unique=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Immutable after the UI grants this turn. Exact normalized origins.
+    # Immutable scope for this run: all public sites (["*"]) or normalized origins.
     origins: Mapped[list] = mapped_column(JSON, nullable=False)
     device_authorization_version: Mapped[int | None] = mapped_column(Integer)
 

@@ -74,11 +74,11 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
   const [browserSelection, setBrowserSelection] = useState<BrowserSelection | null>(null);
   const tenantId = useAuthStore(s => s.tenantId);
   const username = useAuthStore(s => s.username);
-  const [browserRevision, setBrowserRevision] = useState(0);
   useEffect(() => {
     setBrowserSelection(null);
   }, [sessionId, tenantId, username]);
   const draft = useChatDraft(sessionId, draftScope ?? (simple ? 'pet' : portal ? 'portal' : 'chat'));
+  const localBrowser = browserAvailable ? browserSelection : null;
   const { text: localInput, setText: setLocalInput, images: pending, setImages: setPending, files: pendingFiles, setFiles: setPendingFiles } = draft;
   const ensureSession = async () => {
     const id = await onEnsureSession?.();
@@ -288,8 +288,8 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
     if (!text && attachments.length === 0 && fileAttachments.length === 0) return;
 
     const isCommand = commandsEnabled && text.startsWith('/');
-    if ((browserSelection || cloudBrowser) && isStreaming && !isCommand) {
-      message.warning("浏览器授权只用于当前一轮普通消息，请等待任务完成");
+    if ((localBrowser || cloudBrowser) && isStreaming && !isCommand) {
+      message.warning('请等待当前浏览器任务完成');
       return;
     }
     if (isStreaming && !onQueue && !isCommand) return;
@@ -320,13 +320,11 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
       let browser: BrowserAuthorization | undefined;
       if (cloudBrowser && !isCommand) {
         browser = cloudBrowser;
-      } else if (browserSelection && !isCommand) {
+      } else if (localBrowser && !isCommand) {
         const id = sessionId || await ensureSession();
         if (!id) throw new Error("请先创建智能体会话");
-        const grant = await localBrowserApi.grant(id, browserSelection);
+        const grant = await localBrowserApi.grant(id, localBrowser);
         browser = { grantId: grant.id, sessionId: id };
-        setBrowserSelection(null);
-        setBrowserRevision(v => v + 1);
       }
       const files = fileAttachments.length > 0 ? fileAttachments : undefined;
       const accepted = !sessionId && onEnsureSession
@@ -485,7 +483,17 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
       onDragLeave={simple ? undefined : handleDragLeave}
       onDrop={simple ? undefined : handleDrop}
     >
-      {browserAvailable && <div hidden={!!cloudBrowser || cloudBrowserActive}><LocalBrowserControl key={`${username}:${tenantId}:${sessionId}:${browserRevision}`} sessionId={sessionId} streaming={isStreaming} available={browserAvailable} onChange={setBrowserSelection} /></div>}
+      {browserAvailable && <div hidden={!!cloudBrowser || cloudBrowserActive}>
+        <LocalBrowserControl
+          key={`${username}:${tenantId}:${draftScope}:${sessionId}`}
+          sessionId={sessionId}
+          streaming={isStreaming}
+          available={browserAvailable}
+          deviceId={draft.localBrowserDeviceId}
+          onDeviceChange={draft.setLocalBrowserDeviceId}
+          onChange={setBrowserSelection}
+        />
+      </div>}
       {context && <div className="mx-auto mb-2 max-w-3xl">{context}</div>}
       {/* Starter prompts */}
       {!simple && starterPrompts && starterPrompts.length > 0 && (
@@ -493,7 +501,7 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
           {starterPrompts.map((hint) => (
             <button
               key={hint.label}
-              onClick={() => cloudBrowser ? setInput(hint.label) : onStarterPromptClick?.(hint.label)}
+              onClick={() => cloudBrowser || localBrowser ? setInput(hint.label) : onStarterPromptClick?.(hint.label)}
               disabled={disabled || sendDisabled}
               className="flex items-center gap-1.5 rounded-full border border-primary/15 bg-primary/5 px-3.5 py-1.5 text-xs text-primary transition hover:border-primary/25 hover:bg-primary/10 cursor-pointer active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed"
             >

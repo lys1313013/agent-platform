@@ -42,7 +42,7 @@ class PairRequest(BaseModel):
 class GrantRequest(BaseModel):
     session_id: UUID
     device_id: UUID
-    urls: list[str] = Field(default_factory=list, max_length=10)
+    urls: list[str] | None = Field(default=None, max_length=10)
     persistent: bool = False
 
 

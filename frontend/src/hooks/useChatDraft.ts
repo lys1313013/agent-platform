@@ -18,7 +18,12 @@ export interface PendingFile {
   fileRef?: FileAttachmentRef;
   error?: string;
 }
-interface Draft { text: string; images: PendingAttachment[]; files: PendingFile[] }
+interface Draft {
+  text: string;
+  images: PendingAttachment[];
+  files: PendingFile[];
+  localBrowserDeviceId?: string | null;
+}
 interface Entry { value: Draft }
 const drafts = new Map<string, Entry>();
 const listeners = new Set<() => void>();
@@ -73,6 +78,7 @@ export function useChatDraft(sessionId?: string | null, scope = 'chat') {
     setText: (value: SetStateAction<string>) => set('text', value),
     setImages: (value: SetStateAction<PendingAttachment[]>) => set('images', value),
     setFiles: (value: SetStateAction<PendingFile[]>) => set('files', value),
+    setLocalBrowserDeviceId: (value: string | null) => set('localBrowserDeviceId', value),
     promote: (id: string) => {
       if (!sessionId) promote(id);
     },

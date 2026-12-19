@@ -179,7 +179,8 @@ async def authenticate_device(db, token: str) -> BrowserDevice:
     return device
 
 
-async def create_grant(db, user_id: UUID, session_id: UUID, device_id: UUID, urls: list[str], *, persistent=False) -> BrowserGrant:
+async def create_grant(db, user_id: UUID, session_id: UUID, device_id: UUID,
+                       urls: list[str] | None = None, *, persistent: bool = False) -> BrowserGrant:
     enabled()
     chat = await db.scalar(select(Session).where(Session.id == session_id, Session.user_id == user_id))
     if chat is None or not chat.agent_id or chat.source not in {"chat", "pet"}:
@@ -195,9 +196,11 @@ async def create_grant(db, user_id: UUID, session_id: UUID, device_id: UUID, url
         raise HTTPException(409, "浏览器不在线，请在本地扩展连接")
     if persistent and not device.persistent_authorized_at:
         raise HTTPException(403, "此设备尚未获得持续授权")
-    origins = ["*"] if persistent else sorted({origin(url) for url in urls})
-    if not origins or len(origins) > 10:
-        raise HTTPException(422, "本次任务需指定 1 至 10 个网站地址")
+    origins = ["*"]
+    if urls is not None and not persistent:
+        origins = sorted({origin(url) for url in urls})
+        if not 1 <= len(origins) <= 10:
+            raise HTTPException(422, "本次任务需指定 1 至 10 个网站地址")
     grant = BrowserGrant(tenant_id=tenant, user_id=user_id, device_id=device.id,
                          agent_id=chat.agent_id, chat_session_id=chat.id, origins=origins,
                          expires_at=None if persistent else now() + timedelta(seconds=settings.browser.grant_ttl),
@@ -225,7 +228,7 @@ async def validate_grant(db, grant: BrowserGrant, *, executing=False, tool: str 
     if grant.device_authorization_version is not None:
         if not device.persistent_authorized_at or device.authorization_version != grant.device_authorization_version:
             raise HTTPException(403, "设备的持续授权已撤销或变更，请重新发起任务")
-    elif grant.expires_at is None or "*" in grant.origins:
+    elif grant.expires_at is None or ("*" in grant.origins and grant.origins != ["*"]):
         raise HTTPException(403, "浏览器授权范围无效")
     if executing:
         run = await db.get(ChatRun, grant.chat_run_id) if grant.chat_run_id else None
@@ -248,7 +251,7 @@ async def bind_grant(db, grant_id: UUID, run: ChatRun, agent_id: UUID | None) ->
 
 def allows_url(grant: BrowserGrant, url: str) -> bool:
     destination = origin(url)  # All-site authorization still rejects local/privileged URLs.
-    return destination in grant.origins or (grant.device_authorization_version is not None and grant.origins == ["*"])
+    return grant.origins == ["*"] or destination in grant.origins
 
 
 async def set_persistent_authorization(db, user_id: UUID, device_id: UUID, authorized: bool):

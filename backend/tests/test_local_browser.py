@@ -39,7 +39,7 @@ def config(monkeypatch):
     monkeypatch.setattr(settings.browser, "public_wss_url", "wss://browser.example.com/extension")
 
 
-async def seed(db):
+async def seed(db, *, urls: list[str] | None = None):
     a, b = Tenant(id=uuid4(), name="A", slug=uuid4().hex), Tenant(id=uuid4(), name="B", slug=uuid4().hex)
     user = User(id=uuid4(), username=uuid4().hex, email=f"{uuid4()}@test.invalid", password_hash="test", tenant_id=a.id)
     other = User(id=uuid4(), username=uuid4().hex, email=f"{uuid4()}@test.invalid", password_hash="test", tenant_id=a.id)
@@ -54,7 +54,7 @@ async def seed(db):
     device = await db.get(BrowserDevice, UUID(receipt['device_id']))
     device.connected, device.connection_epoch, device.last_seen_at = True, 1, now()
     await db.commit()
-    grant = await service.create_grant(db, user.id, chat.id, device.id, ['https://www.baidu.com', 'https://www.jd.com'])
+    grant = await service.create_grant(db, user.id, chat.id, device.id, urls)
     run = await chat_runs.reserve(db, user.id, chat.id, {'browser_grant_id': str(grant.id), 'browser_private': True})
     await service.bind_grant(db, grant.id, run, agent.id)
     session = await service.open_session(db, grant)
@@ -168,7 +168,7 @@ async def test_close_receipt_committed_during_wait_keeps_access_checks(db_sessio
 
 
 async def test_open_baidu_observe_confirm_fill_encrypted_and_single_use(db_session):
-    f = await seed(db_session)
+    f = await seed(db_session, urls=['https://www.baidu.com'])
     factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
     gateway, peer = BrowserGateway(factory), ScriptedPeer(f)
     command = await service.enqueue(db_session, f.session, 'open', {}, 'open-1')
@@ -282,31 +282,52 @@ async def test_persistent_authorization_requires_owner_and_revocation_never_revi
     assert replacement.device_authorization_version != grant.device_authorization_version
 
 
-@pytest.mark.parametrize('persistent', [False, True])
-async def test_persistent_navigate_skips_confirmation_only_after_valid_grant(db_session, monkeypatch, persistent):
+@pytest.mark.parametrize('mode', ['selected', 'persistent', 'legacy'])
+async def test_local_navigation_and_page_action_approval(db_session, monkeypatch, mode):
     import agent_platform.browser.tools as browser_tools
-    f = await seed(db_session)
-    if persistent:
+
+    url = 'https://www.baidu.com' if mode == 'legacy' else 'https://www.example.org/new-page'
+    f = await seed(db_session, urls=[url] if mode == 'legacy' else None)
+    if mode == 'persistent':
         f.device.persistent_authorized_at = now()
         f.device.authorization_version = 1
         f.grant.device_authorization_version = 1
-        f.grant.origins = ['*']
         f.grant.expires_at = None
-        await db_session.commit()
+    observation = await service.observe_record(db_session, f.session, {'context_id': 'page', 'tab_id': 41})
+    await db_session.commit()
     factory = async_sessionmaker(db_session.bind, expire_on_commit=False, autoflush=False)
+    gateway, peer = BrowserGateway(factory), ScriptedPeer(f)
     monkeypatch.setattr(browser_tools, 'get_session_factory', lambda: factory)
+    statuses = {}
+
     async def receipt(command_id, user_id):
         async with factory() as db:
             command = await db.get(BrowserCommand, command_id)
-            assert command.status == ('queued' if persistent else 'pending')
+        statuses[command.operation] = command.status
+        if command.operation == 'navigate' and command.status == 'queued':
+            result = await dispatch(factory, gateway, peer, command)
+            assert result.status == 'succeeded'
+            assert peer.url == url
         return {}
+
     monkeypatch.setattr(service, 'wait_command', receipt)
     token = browser_run.set(BrowserRunContext(f.run.id, f.grant.id, f.user.id))
     try:
         with bind_execution_scope(f.user.id, f.a.id, agent_id=f.agent.id):
-            await handle('navigate', {'handle': str(f.session.id), 'url': 'https://www.baidu.com'},
+            await handle('navigate', {'handle': str(f.session.id), 'url': url},
                          str(f.user.id), str(f.chat.id), tool_call_id='trusted-nav')
-            if persistent:
+            await handle('interact', {'handle': str(f.session.id), 'action': 'click', 'ref': 'e1',
+                                      'observation_handle': observation['observation_handle']},
+                         str(f.user.id), str(f.chat.id), tool_call_id='click')
+            assert statuses == {
+                'navigate': 'pending' if mode == 'legacy' else 'queued',
+                'interact': 'queued' if mode == 'persistent' else 'pending',
+            }
+            with pytest.raises(HTTPException) as error:
+                await handle('navigate', {'handle': str(f.session.id), 'url': 'http://127.0.0.1'},
+                             str(f.user.id), str(f.chat.id), tool_call_id='invalid-nav')
+            assert error.value.status_code == 422
+            if mode == 'persistent':
                 f.device.authorization_version += 1
                 await db_session.commit()
                 with pytest.raises(HTTPException):
@@ -476,6 +497,12 @@ async def test_http_owner_scope_and_original_tenant_after_ui_switch(db_session):
         assert response.status_code == 200
         assert response.headers['cache-control'] == 'no-store'
         assert response.json()['devices'][0]['id'] == str(f.device.id)
+        response = await client.post('/api/local-browser/grants', headers=headers, json={
+            'session_id': str(f.chat.id), 'device_id': str(f.device.id),
+        })
+        assert response.status_code == 200
+        assert response.json()['origins'] == ['*']
+        assert response.json()['expires_at']
         response = await client.post(f'/api/local-browser/sessions/{f.session.id}/stop', headers={'Authorization': 'Bearer ' + create_access_token(f.other.id, 'superadmin')})
         assert response.status_code == 404
         response = await client.post(f'/api/local-browser/sessions/{f.session.id}/stop', headers=headers)
@@ -496,7 +523,7 @@ async def test_private_history_blocks_rebinding_and_removed_members(db_session):
 
 
 async def test_denied_read_keeps_session_and_redacts_redirect_metadata(db_session):
-    f = await seed(db_session)
+    f = await seed(db_session, urls=['https://www.baidu.com'])
     f.session.state = 'active'
     f.session.tabs, f.session.active_tab = {'page': 41}, 'page'
     await db_session.commit()
