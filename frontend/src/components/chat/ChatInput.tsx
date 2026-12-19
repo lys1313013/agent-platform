@@ -59,6 +59,7 @@ export interface ChatInputProps {
   fixedWorkspace?: boolean;
   mentions?: { value: MentionDraft; onChange: (draft: MentionDraft) => void; candidates: MentionCandidate[] };
   context?: ReactNode;
+  modelLabel?: string;
   sendDisabled?: boolean;
   stopping?: boolean;
   attachmentLimits?: { images: number; files: number; total: number };
@@ -70,7 +71,7 @@ function formatSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, cloudBrowserActive, onSend, onStop, disabled, isStreaming, hideSubmittedDraft, sessionId, onEnsureSession, starterPrompts, onStarterPromptClick, queue, onQueue, onQueueSendNow, onQueueRemove, simple, portal, fixedWorkspace, mentions, context, sendDisabled, stopping, attachmentLimits }: ChatInputProps) {
+export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, cloudBrowserActive, onSend, onStop, disabled, isStreaming, hideSubmittedDraft, sessionId, onEnsureSession, starterPrompts, onStarterPromptClick, queue, onQueue, onQueueSendNow, onQueueRemove, simple, portal, fixedWorkspace, mentions, context, modelLabel, sendDisabled, stopping, attachmentLimits }: ChatInputProps) {
   const [browserSelection, setBrowserSelection] = useState<BrowserSelection | null>(null);
   const tenantId = useAuthStore(s => s.tenantId);
   const username = useAuthStore(s => s.username);
@@ -720,7 +721,7 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
         {simple ? (
           renderSendActions(true)
         ) : (
-          <div className="flex w-full items-center justify-between gap-3 pt-1">
+          <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1">
             <div className="flex min-w-0 items-center gap-1">
               <Tooltip title={portal ? '添加图片' : '添加图片或文件'}>
                 <Button
@@ -757,7 +758,12 @@ export default function ChatInput({ draftScope, browserAvailable, cloudBrowser, 
               </Tooltip>
               )}
             </div>
-            <div className="flex flex-shrink-0 items-center gap-1.5">
+            <div className="ml-auto flex min-w-0 max-w-full items-center gap-1.5">
+              {modelLabel && (
+                <span className="max-w-40 truncate text-xs text-muted-foreground" title={modelLabel}>
+                  {modelLabel}
+                </span>
+              )}
               {renderSendActions(false)}
             </div>
           </div>

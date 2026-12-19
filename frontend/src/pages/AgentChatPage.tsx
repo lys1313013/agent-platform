@@ -16,8 +16,8 @@ import AgentConfigSidebar from '@/components/AgentConfigSidebar';
 import { useAgentDetails } from '@/components/agent-config/useAgentDetails';
 import SandboxFilePanel from '@/components/chat/SandboxFilePanel';
 import WebpagePreviewPanel from '@/components/chat/WebpagePreviewPanel';
-import { Alert, App, Typography, Tag, Button, Skeleton, Tooltip } from 'antd';
-import { PlusOutlined, LinkOutlined, DeleteOutlined } from '@ant-design/icons';
+import { Alert, App, Typography, Tag, Button, Skeleton } from 'antd';
+import { LinkOutlined } from '@ant-design/icons';
 import type { ChatAttachment, FileAttachmentRef, SessionStatus } from '@/lib/types';
 import { getAgentIcon } from '@/lib/agent-icons';
 import './AgentChatPage.css';
@@ -27,9 +27,8 @@ const { Text } = Typography;
 export default function AgentChatPage() {
   const { agentId, sessionId: urlSessionId } = useParams<{ agentId: string; sessionId?: string }>();
   const navigate = useNavigate();
-  const { activeSessionId, sessions, messages, messagesLoading, createSession, renameSession, deleteSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
-  const { message, modal } = App.useApp();
-  const [creatingSession, setCreatingSession] = useState(false);
+  const { activeSessionId, sessions, messages, messagesLoading, createSession, renameSession, loadSessions, refreshSessions, setActiveSession } = useChatStore();
+  const { message } = App.useApp();
   const { agent, agentLoading, loadAgent } = useAgentDetails(agentId, message.error);
   const [sessionStatus, setSessionStatus] = useState<SessionStatus | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -173,38 +172,6 @@ export default function AgentChatPage() {
     clearQueue();
   }, [activeSessionId, clearQueue]);
 
-  const handleNewChat = async () => {
-    if (creatingSession) return;
-    setCreatingSession(true);
-    try {
-      const newId = await createSession('新对话', agentId);
-      if (newId) {
-        navigate(`/agents/${agentId}/chat/${newId}`, { replace: true });
-      }
-    } finally {
-      setCreatingSession(false);
-    }
-  };
-
-  const handleDeleteChat = () => {
-    const sid = activeSessionId;
-    if (!sid) return;
-    modal.confirm({
-      title: '删除对话？',
-      content: '此操作无法撤销。',
-      okText: '删除',
-      okType: 'danger',
-      cancelText: '取消',
-      onOk: async () => {
-        if (streaming.isStreaming && !await interruptStream()) return;
-        await deleteSession(sid);
-        usePetStore.getState().removeTask(sid);
-        // 回到无会话的空对话状态，URL 去掉 sessionId
-        navigate(`/agents/${agentId}`, { replace: true });
-      },
-    });
-  };
-
   const handleEnsureSession = useCallback(async (onCreated?: (id: string) => void): Promise<string | null> => {
     if (activeSessionId) return activeSessionId;
     const newId = await createSession('新对话', agentId);
@@ -279,33 +246,13 @@ export default function AgentChatPage() {
                   {agent.description}
                 </Text>
               )}
-              {agent.model_name ? (
-                <Tag color="blue" className="hidden max-w-40 shrink-0 truncate text-xs sm:inline-block" title={agent.model_name}>{agent.model_name}</Tag>
-              ) : (
-                <Tag className="hidden shrink-0 text-xs sm:inline-block">默认模型</Tag>
+              {(cloudBrowserAvailable || cloudBrowser.session) && (
+                <CloudBrowserToggle
+                  open={cloudBrowser.open}
+                  onToggle={cloudBrowser.toggle}
+                  className="shrink-0 !h-10 !w-10 !rounded-lg !text-muted-foreground hover:!text-foreground sm:!h-9 sm:!w-9"
+                />
               )}
-              <Tooltip title="删除对话">
-                <Button
-                  type="text"
-                  danger
-                  icon={<DeleteOutlined />}
-                  onClick={handleDeleteChat}
-                  disabled={!activeSessionId}
-                  className="shrink-0 !h-10 !w-10 sm:!h-8 sm:!w-8"
-                  aria-label="删除对话"
-                />
-              </Tooltip>
-              <Tooltip title="新对话">
-                <Button
-                  type="primary"
-                  icon={<PlusOutlined />}
-                  onClick={handleNewChat}
-                  loading={creatingSession}
-                  className="shrink-0 !h-10 !w-10 sm:!h-8 sm:!w-8"
-                  aria-label="新对话"
-                />
-              </Tooltip>
-              {(cloudBrowserAvailable || cloudBrowser.session) && <CloudBrowserToggle open={cloudBrowser.open} onToggle={cloudBrowser.toggle} className="shrink-0" />}
             </div>
           )}
         </div>
@@ -320,7 +267,7 @@ export default function AgentChatPage() {
           cloudBrowser={cloudBrowser}
           cloudBrowserAvailable={cloudBrowserAvailable}
           loading={messagesLoading || agentLoading}
-          messages={{ messages: currentMessages, streaming, streamingMessageId: streaming.isStreaming ? run?.assistant_message_id : undefined, conversationId: activeSessionId, agent, onNewChat: handleNewChat, onEditResend: handleEditResend }}
+          messages={{ messages: currentMessages, streaming, streamingMessageId: streaming.isStreaming ? run?.assistant_message_id : undefined, conversationId: activeSessionId, agent, onEditResend: handleEditResend }}
           status={<>
             <ChatRunNotice run={run} stopping={stopping} onResume={resume} />
             {error && (
@@ -357,6 +304,7 @@ export default function AgentChatPage() {
           </>}
           input={{
             draftScope,
+            modelLabel: agent ? agent.model_name || '默认模型' : undefined,
             browserAvailable: agent?.enabled_tools?.includes("local_browser_open") || activeSession?.browser_private,
             onSend: handleSend, onStop: handleStop, isStreaming: streaming.isStreaming, sessionId: activeSessionId, onEnsureSession: handleEnsureSession, starterPrompts: agent?.starter_prompts ?? undefined, onStarterPromptClick: handleStarterPrompt,
             queue, onQueue: enqueue, onQueueSendNow: sendQueuedNow, onQueueRemove: removeQueued,

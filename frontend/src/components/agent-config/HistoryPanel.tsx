@@ -1,7 +1,7 @@
 import SessionHistoryMore from '@/components/chat/SessionHistoryMore';
 import { useSessionHistory } from '@/hooks/useSessionHistory';
 import { useState, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { CloseOutlined, HistoryOutlined, MessageOutlined, SearchOutlined, PushpinOutlined, PushpinFilled, InboxOutlined, EditOutlined, CheckOutlined, MoreOutlined, UndoOutlined, DeleteOutlined } from '@ant-design/icons';
 import { Input, Typography, Spin, App, Dropdown } from 'antd';
 import type { MenuProps } from 'antd';
@@ -118,12 +118,23 @@ export function HistoryPanel({ agentId, closePanel }: { agentId: string; closePa
             <Text type="secondary" className="block text-[10px]">查找和管理历史会话</Text>
           </div>
         </div>
-        <button
-          aria-label="关闭对话历史" onClick={closePanel}
-          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-muted hover:text-foreground"
-        >
-          <CloseOutlined className="text-xs" />
-        </button>
+        <div className="flex items-center gap-2">
+          {activeSessionId && (
+            <Link
+              to={`/agents/${agentId}/chat`}
+              onClick={closePanel}
+              className="rounded px-2 py-1.5 text-xs text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            >
+              新对话
+            </Link>
+          )}
+          <button
+            aria-label="关闭对话历史" onClick={closePanel}
+            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-muted hover:text-foreground"
+          >
+            <CloseOutlined className="text-xs" />
+          </button>
+        </div>
       </div>
 
       <div className="bg-muted/20 px-3 py-2.5">
