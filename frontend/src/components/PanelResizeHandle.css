@@ -1,0 +1,31 @@
+.panel-resize-handle {
+  position: relative;
+  z-index: 2;
+  width: 13px;
+  margin-inline: -6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.panel-resize-handle:focus {
+  outline: none;
+}
+
+.panel-resize-handle:is(:hover, :focus-visible, [data-dragging])::before {
+  position: absolute;
+  inset-block: 0;
+  left: calc(50% - 0.5px);
+  width: 1px;
+  background: hsl(var(--primary));
+  pointer-events: none;
+  content: '';
+}
+
+:has(> .panel-resize-handle[data-dragging]) {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.panel-resize-handle[hidden] {
+  display: none;
+}

@@ -20,49 +20,13 @@
     calc(100% - min(21rem, 40%) - var(--chat-browser-divider-width))
   );
   flex: 0 0 auto;
+  transition-property: none;
 }
 
 .chat-browser-resize-handle {
-  position: relative;
-  z-index: 2;
-  flex: 0 0 13px;
-  margin-inline: -6px;
-  cursor: col-resize;
-  touch-action: none;
+  flex: 0 0 auto;
 }
 
-.chat-browser-resize-handle:focus {
-  outline: none;
-}
-
-.chat-browser-resize-handle::before {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 3px;
-  height: 28px;
-  border-radius: 999px;
-  background: hsl(var(--muted-foreground) / 0.55);
-  transform: translate(-50%, -50%);
-  content: '';
-}
-
-.chat-browser-resize-handle:hover::before {
-  background: hsl(var(--muted-foreground));
-}
-
-.chat-browser-resize-handle:focus-visible::before,
-.chat-browser-resize-handle[data-dragging]::before {
-  background: hsl(var(--primary));
-  box-shadow: 0 0 0 3px hsl(var(--primary) / 0.25);
-}
-
-.chat-window-with-browser:has(.chat-browser-resize-handle[data-dragging]) {
-  cursor: col-resize;
-  user-select: none;
-}
-
-.chat-browser-resize-handle[hidden],
 .cloud-browser-panel[hidden] {
   display: none;
 }

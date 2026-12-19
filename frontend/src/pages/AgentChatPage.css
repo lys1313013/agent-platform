@@ -1,3 +1,16 @@
+.agent-chat-workspace:has(> [data-inline-agent-config]) {
+  grid-template-columns:
+    clamp(min(17.5rem, 40%), var(--agent-config-width, var(--agent-config-default-width, 320px)), min(40rem, 50%))
+    minmax(0, 1fr);
+  transition-property: none;
+}
+
+@media (min-width: 1280px) {
+  .agent-chat-workspace {
+    --agent-config-default-width: 380px;
+  }
+}
+
 .agent-chat-workspace::before {
   @apply bg-muted/60 dark:bg-card/60;
   grid-area: 2 / 1;
@@ -11,4 +24,9 @@
 
 .agent-chat-workspace:has(> [data-inline-agent-config]) > .agent-chat-header {
   display: contents;
+}
+
+.agent-config-resize-handle {
+  grid-area: 1 / 2 / -1;
+  justify-self: start;
 }

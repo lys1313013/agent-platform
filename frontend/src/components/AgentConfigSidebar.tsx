@@ -3,6 +3,7 @@ import { ToolOutlined, ThunderboltOutlined, FileTextOutlined, HistoryOutlined, D
 import { cn } from '@/lib/utils';
 import { useState } from 'react';
 import { App, Tooltip, Drawer } from 'antd';
+import PanelResizeHandle from './PanelResizeHandle';
 import { AgentConfigContext } from './agent-config/context';
 import { useAgentConfigData, useAgentConfigScope } from './agent-config/useAgentConfigData';
 import { OverviewPanel } from './agent-config/OverviewPanel';
@@ -50,11 +51,12 @@ function AgentConfigSidebarSession({ agentId, className, onAgentUpdated }: Agent
   return (
     <AgentConfigContext.Provider value={config}>
       <aside
+        id="agent-config-sidebar"
         aria-label="智能体配置"
         data-inline-agent-config={inlinePanelOpen || undefined}
         className={cn(
-          'flex min-h-0 shrink-0 overflow-hidden',
-          inlinePanelOpen ? 'w-[320px] xl:w-[380px]' : 'w-11',
+          'flex min-h-0 min-w-0 shrink-0 overflow-hidden',
+          !inlinePanelOpen && 'w-11',
           className,
         )}
       >
@@ -232,6 +234,16 @@ function AgentConfigSidebarSession({ agentId, className, onAgentUpdated }: Agent
           {panel}
         </Drawer>
       </aside>
+      {inlinePanelOpen && (
+        <PanelResizeHandle
+          side="left"
+          panelId="agent-config-sidebar"
+          panelName="智能体配置区"
+          label="调整智能体配置区宽度"
+          widthProperty="--agent-config-width"
+          className="agent-config-resize-handle"
+        />
+      )}
     </AgentConfigContext.Provider>
   );
 }
