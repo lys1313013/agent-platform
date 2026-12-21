@@ -1,7 +1,7 @@
 """Management CLI — administrative commands for the platform.
 
 Usage:
-    python -m agent_platform.manage set-admin <username>
+    python -m agent_platform.manage set-admin <username> --tenant-id <uuid>
     python -m agent_platform.manage list-users
 """
 
@@ -11,13 +11,15 @@ import sys
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_platform.auth.memberships import set_member_role
+from agent_platform.auth.permissions import audit, can_manage, is_tenant_admin, platform_role
 from agent_platform.db.connection import close_db, get_session_factory
-from agent_platform.db.models import Hook, User
+from agent_platform.db.models import Agent, Hook, User
 from agent_platform.hooks import dispatcher
-from agent_platform.hooks.manager import HookDef
+from agent_platform.hooks.manager import HookDef, authorized_hooks
 
 
 async def _get_session() -> AsyncSession:
@@ -25,59 +27,48 @@ async def _get_session() -> AsyncSession:
     return factory()
 
 
-async def set_admin(username: str) -> None:
-    """Promote a user to admin role."""
-    session = await _get_session()
+async def change_admin(username: str, tenant_id: UUID, *, grant: bool) -> None:
+    from fastapi import HTTPException
+
     try:
-        result = await session.execute(
-            select(User).where(User.username == username)
-        )
-        user = result.scalar_one_or_none()
-        if not user:
-            print(f"错误：用户 '{username}' 不存在。")
-            sys.exit(1)
-
-        if user.role == "admin":
-            print(f"用户 '{username}' 已经是管理员。")
-            return
-
-        user.role = "admin"
-        await session.commit()
-        print(f"已将用户 '{username}' 设置为管理员。")
-    except Exception as e:
-        await session.rollback()
-        print(f"操作失败：{e}")
-        sys.exit(1)
+        async with get_session_factory()() as db:
+            uid = await db.scalar(select(User.id).where(User.username == username))
+            if uid is None:
+                sys.exit("用户不存在")
+            await set_member_role(db, tenant_id, uid, "admin" if grant else "member", None)
+            await db.commit()
+            print(f"已更新租户 {tenant_id} 中 {username} 的角色")
+    except HTTPException as exc:
+        sys.exit(str(exc.detail))
     finally:
-        await session.close()
         await close_db()
 
 
-async def remove_admin(username: str) -> None:
-    """Demote a user from admin role."""
-    session = await _get_session()
+async def bootstrap_superadmin(db: AsyncSession, username: str, reason: str) -> None:
+    """Explicit offline recovery for an installation with no active platform operator."""
+    if not reason.strip():
+        raise ValueError("请提供恢复授权的原因")
+    await db.execute(text("SELECT pg_advisory_xact_lock(721347001)"))
+    if await db.scalar(select(User.id).where(User.role == "superadmin", User.is_active).limit(1)):
+        raise ValueError("已有有效超级管理员，请使用平台账号管理")
+    user = await db.scalar(select(User).where(User.username == username, User.is_active).with_for_update())
+    if not user:
+        raise ValueError("找不到有效账号")
+    audit(db, None, None, "platform.bootstrap", user.id, before=user.role, after="superadmin",
+          reason=reason.strip(), source="cli")
+    user.role = "superadmin"
+    await db.flush()
+
+
+async def recover_platform(username: str, reason: str) -> None:
     try:
-        result = await session.execute(
-            select(User).where(User.username == username)
-        )
-        user = result.scalar_one_or_none()
-        if not user:
-            print(f"错误：用户 '{username}' 不存在。")
-            sys.exit(1)
-
-        if user.role != "admin":
-            print(f"用户 '{username}' 不是管理员。")
-            return
-
-        user.role = "user"
-        await session.commit()
-        print(f"已将用户 '{username}' 的管理员权限移除。")
-    except Exception as e:
-        await session.rollback()
-        print(f"操作失败：{e}")
-        sys.exit(1)
+        async with get_session_factory()() as db:
+            await bootstrap_superadmin(db, username, reason)
+            await db.commit()
+        print(f"已恢复 {username} 的平台管理权限，租户角色保持不变")
+    except ValueError as exc:
+        sys.exit(str(exc))
     finally:
-        await session.close()
         await close_db()
 
 
@@ -93,11 +84,11 @@ async def list_users() -> None:
             print("数据库中暂无用户。")
             return
 
-        print(f"{'用户名':<20} {'邮箱':<30} {'角色':<10} {'状态':<8}")
+        print(f"{'用户名':<20} {'邮箱':<30} {'平台身份':<10} {'状态':<8}")
         print("-" * 70)
         for u in users:
             status = "活跃" if u.is_active else "禁用"
-            print(f"{u.username:<20} {u.email:<30} {u.role:<10} {status:<8}")
+            print(f"{u.username:<20} {u.email:<30} {platform_role(u):<10} {status:<8}")
     except Exception as e:
         print(f"操作失败：{e}")
         sys.exit(1)
@@ -135,6 +126,7 @@ async def hook_create(
     user: str,
     event: str,
     scope: str,
+    tenant_id: UUID | None,
     action: str,
     url: str | None,
     command: str | None,
@@ -143,7 +135,7 @@ async def hook_create(
     secret: str | None,
     sign: bool,
 ) -> None:
-    """创建一个 Hook 配置（归属给定用户，global 仅限管理员）。"""
+    """创建一个 Hook 配置（归属给定用户，global 仅限超级管理员）。"""
     session = await _get_session()
     try:
         owner = (
@@ -152,10 +144,27 @@ async def hook_create(
         if not owner:
             print(f"错误：用户 '{user}' 不存在。")
             sys.exit(1)
-        if scope == "global" and owner.role != "admin":
-            print("错误：仅管理员可创建 global 作用域 Hook。")
+        if not owner.is_active or (scope == "global" and owner.role != "superadmin"):
+            print("错误：需要活跃账号，global 作用域仅允许超级管理员。")
             sys.exit(1)
 
+        if (scope == "agent") != bool(agent_id):
+            sys.exit("仅 agent 作用域需要 --agent-id")
+        if scope == "global" and tenant_id is not None:
+            sys.exit("global 作用域不接受 --tenant-id")
+        if scope != "global":
+            from agent_platform.core.execution_scope import require_execution_user
+
+            if tenant_id is None:
+                sys.exit("请通过 --tenant-id 指定 Hook 所属租户")
+            await require_execution_user(session, owner.id, tenant_id)
+            admin = await is_tenant_admin(session, owner.id, tenant_id)
+            if scope == "tenant" and not admin:
+                sys.exit("需要租户管理员权限")
+            if scope == "agent":
+                agent = await session.get(Agent, UUID(agent_id)) if agent_id else None
+                if not agent or not can_manage(agent, owner.id, tenant_id, admin):
+                    sys.exit("需要智能体管理权限")
         if action == "webhook":
             if not url:
                 print("错误：webhook 动作需提供 --url。")
@@ -173,7 +182,7 @@ async def hook_create(
             sys.exit(1)
 
         hook = Hook(
-            tenant_id=None if scope == "global" else owner.tenant_id,
+            tenant_id=tenant_id,
             created_by=owner.id,
             name=name or f"{event}-{action}",
             scope=scope,
@@ -221,10 +230,10 @@ async def hook_test(hook_id: str) -> None:
     session = await _get_session()
     try:
         hook = (
-            await session.execute(select(Hook).where(Hook.id == UUID(hook_id)))
+            await session.execute(authorized_hooks().where(Hook.id == UUID(hook_id)))
         ).scalar_one_or_none()
         if not hook:
-            print(f"错误：Hook 不存在：{hook_id}")
+            print(f"错误：Hook 不存在、已停用或创建者已失去权限：{hook_id}")
             sys.exit(1)
         def_row = HookDef.from_row(hook)
         payload = {
@@ -314,13 +323,19 @@ def main():
     )
     subparsers = parser.add_subparsers(dest="command", help="可用命令")
 
+    sp = subparsers.add_parser("bootstrap-superadmin", help="仅当没有有效超级管理员时恢复平台管理")
+    sp.add_argument("username", help="已获授权的有效用户名")
+    sp.add_argument("--reason", required=True, help="授权依据或变更单号")
+
     # set-admin
     sp = subparsers.add_parser("set-admin", help="将用户设置为管理员")
     sp.add_argument("username", help="用户名")
+    sp.add_argument("--tenant-id", required=True, type=UUID)
 
     # remove-admin
     sp = subparsers.add_parser("remove-admin", help="移除用户的管理员权限")
     sp.add_argument("username", help="用户名")
+    sp.add_argument("--tenant-id", required=True, type=UUID)
 
     # list-users
     subparsers.add_parser("list-users", help="列出所有用户及其角色")
@@ -334,7 +349,8 @@ def main():
 
     hook_sub.add_parser("list", help="列出 Hook 配置")
     sp_create = hook_sub.add_parser("create", help="创建 Hook")
-    sp_create.add_argument("--user", required=True, help="归属用户名（确定 created_by / tenant_id）")
+    sp_create.add_argument("--user", required=True, help="归属用户名")
+    sp_create.add_argument("--tenant-id", type=UUID, help="tenant 和 agent 作用域必须指定租户")
     sp_create.add_argument("--event", required=True, help="事件名，如 PostToolUse")
     sp_create.add_argument("--scope", required=True, choices=["global", "tenant", "agent"], help="作用域")
     sp_create.add_argument("--action", required=True, choices=["webhook", "sandbox_command"], help="动作类型")
@@ -356,10 +372,12 @@ def main():
         sys.exit(1)
 
     match args.command:
+        case "bootstrap-superadmin":
+            asyncio.run(recover_platform(args.username, args.reason))
         case "set-admin":
-            asyncio.run(set_admin(args.username))
+            asyncio.run(change_admin(args.username, args.tenant_id, grant=True))
         case "remove-admin":
-            asyncio.run(remove_admin(args.username))
+            asyncio.run(change_admin(args.username, args.tenant_id, grant=False))
         case "list-users":
             asyncio.run(list_users())
         case "encrypt-tool-credentials":
@@ -376,6 +394,7 @@ def main():
                         user=args.user,
                         event=args.event,
                         scope=args.scope,
+                        tenant_id=args.tenant_id,
                         action=args.action,
                         url=args.url,
                         command=args.command,

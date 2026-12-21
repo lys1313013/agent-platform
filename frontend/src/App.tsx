@@ -32,6 +32,8 @@ const KnowledgeGraphDetailPage = lazy(() => import('@/pages/KnowledgeGraphDetail
 const RemoteToolManagementPage = lazy(() => import('@/pages/RemoteToolManagementPage'));
 const WebToolSettingsPage = lazy(() => import('@/pages/WebToolSettingsPage'));
 const SystemConfigPage = lazy(() => import('@/pages/SystemConfigPage'));
+const GovernancePage = lazy(() => import('@/pages/GovernancePage'));
+const TenantMembersPage = lazy(() => import('@/pages/TenantMembersPage'));
 const ChannelsPage = lazy(() => import('@/pages/ChannelsPage'));
 const CronJobsPage = lazy(() => import('@/pages/CronJobsPage'));
 const CronJobRunsPage = lazy(() => import('@/pages/CronJobRunsPage'));
@@ -74,10 +76,9 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-/** 按角色分流首页：普通用户进用户端门户，管理员进管理端 */
 function HomeRedirect() {
-  const role = useAuthStore((s) => s.role);
-  return <Navigate to={role === 'user' ? '/portal' : '/agents'} replace />;
+  const { role, tenantRole } = useAuthStore();
+  return <Navigate to={!tenantRole && role === 'superadmin' ? '/tenants' : '/agents'} replace />;
 }
 
 export default function App() {
@@ -143,6 +144,9 @@ export default function App() {
         <Route path="/channels" element={<ChannelsPage />} />
         <Route path="/cron-jobs" element={<CronJobsPage />} />
         <Route path="/cron-jobs/runs" element={<CronJobRunsPage />} />
+        <Route path="/members" element={<TenantMembersPage />} />
+        <Route path="/governance" element={<GovernancePage />} />
+        <Route path="/platform" element={<GovernancePage platform />} />
         <Route path="/tenants" element={<TenantManagementPage />} />
         <Route path="/users" element={<UserManagementPage />} />
       </Route>

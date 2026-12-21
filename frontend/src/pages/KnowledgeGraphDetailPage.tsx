@@ -137,7 +137,7 @@ export default function KnowledgeGraphDetailPage() {
               </Card>
             </div>
 
-            <Tabs
+            {!kb.can_edit ? <RetrieveTab kbId={kbIdStr} /> : <Tabs
               activeKey={activeTab}
               onChange={setActiveTab}
               items={[
@@ -148,7 +148,7 @@ export default function KnowledgeGraphDetailPage() {
                 { key: 'retrieve', label: '检索测试', children: <RetrieveTab kbId={kbIdStr} /> },
                 { key: 'jobs', label: '抽取任务', children: <JobsTab kbId={kbIdStr} /> },
               ]}
-            />
+            />}
           </>
         )}
       </div>

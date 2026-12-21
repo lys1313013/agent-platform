@@ -15,7 +15,7 @@ class TokenPayload(BaseModel):
     sub: str  # user_id
     ver: int = 0  # Older tokens predate the first credential reset.
     family_id: UUID | None = None
-    role: str | None = None  # user | admin (only in access tokens)
+    role: str | None = None  # platform identity only, never a tenant grant
     type: str  # access | refresh
     jti: str | None = None  # unique token ID (refresh tokens only)
     exp: int | None = None

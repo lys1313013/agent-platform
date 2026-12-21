@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,9 +51,14 @@ async def update_auto_title_config(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     prompt = req.prompt.strip() or DEFAULT_PROMPT
-    await save_auto_title_config(db, model_id=req.model_id, prompt=prompt)
+    # Older clients may echo the pre-upgrade ID. New choices belong to the tenant.
+    previous = await load_auto_title_config(db)
+    if "model_id" in req.model_fields_set and req.model_id not in (None, previous.model_id):
+        raise HTTPException(422, "请由租户管理员在租户设置中选择标题模型")
+    model_id = req.model_id if "model_id" in req.model_fields_set else previous.model_id
+    await save_auto_title_config(db, model_id=model_id, prompt=prompt)
     return {
-        "model_id": req.model_id,
+        "model_id": model_id,
         "prompt": prompt,
         "default_prompt": DEFAULT_PROMPT,
     }

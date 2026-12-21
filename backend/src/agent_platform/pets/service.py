@@ -12,7 +12,6 @@ from agent_platform.pets.package import ParsedPetPackage, PetPackageError
 from agent_platform.storage.client import ObjectStorage
 
 MAX_PACKAGES_PER_USER = 20
-ADMIN_ROLES = {"admin", "superadmin"}
 
 # 平台状态名（row_mapping 的合法 key），idle 必选。
 # run_right/run_left 供拖拽奔跑动画按映射解析行号（未配置时回退 Codex 行1/行2）。
@@ -102,7 +101,7 @@ def visible_packages_query(user: User):
         or_(
             PetPackage.visibility.in_(("public", "official")),
             (PetPackage.visibility == "tenant") & (PetPackage.tenant_id == user.tenant_id),
-            PetPackage.owner_id == user.id,
+            (PetPackage.owner_id == user.id) & (PetPackage.tenant_id == user.tenant_id),
         ),
     )
 
@@ -140,13 +139,13 @@ class PetService:
     ) -> PetPackage:
         if visibility not in ("private", "tenant", "public", "official"):
             raise PetPackageError(f"非法可见性: {visibility}")
-        if visibility == "official" and user.role not in ADMIN_ROLES:
-            raise PetPackageError("仅管理员可上传官方宠物包")
+        if visibility == "official" and user.role != "superadmin":
+            raise PetPackageError("仅超级管理员可上传官方宠物包")
 
         count = await self.db.scalar(
             select(func.count()).select_from(PetPackage).where(PetPackage.owner_id == user.id)
         )
-        if (count or 0) >= MAX_PACKAGES_PER_USER and user.role not in ADMIN_ROLES:
+        if (count or 0) >= MAX_PACKAGES_PER_USER and user.role != "superadmin":
             raise PetPackageError(f"上传数量超过限制（{MAX_PACKAGES_PER_USER} 个）")
 
         # 标准 9 行包自动套用 Codex 默认映射；用户显式传入的映射覆盖之
@@ -210,15 +209,17 @@ class PetService:
     async def list_my_packages(self, user: User) -> list[PetPackage]:
         result = await self.db.execute(
             select(PetPackage)
-            .where(PetPackage.owner_id == user.id)
+            .where(PetPackage.owner_id == user.id, PetPackage.tenant_id == user.tenant_id)
             .order_by(PetPackage.created_at.desc())
         )
         return list(result.scalars().all())
 
     async def set_visibility(self, user: User, package_id: UUID, visibility: str) -> PetPackage:
         if visibility not in ("private", "tenant", "public"):
-            raise PetPackageError(f"非法可见性: {visibility}（official 仅管理员可设）")
+            raise PetPackageError(f"非法可见性: {visibility}（official 仅超级管理员可设）")
         pkg = await self._get_owned_package(user, package_id)
+        if pkg.is_suspended or pkg.status != "active":
+            raise PetPackageError("该宠物包已由管理员下架")
         pkg.visibility = visibility
         await self.db.flush()
         return pkg
@@ -232,19 +233,28 @@ class PetService:
         await self.db.flush()
         return pkg
 
-    async def admin_set_visibility(self, package_id: UUID, visibility: str) -> PetPackage:
-        if visibility not in ("private", "tenant", "public", "official"):
-            raise PetPackageError(f"非法可见性: {visibility}")
-        pkg = await self.db.get(PetPackage, package_id)
+    async def _market_package(self, package_id: UUID) -> PetPackage:
+        # Platform moderation has no authority to publish another member's personal files.
+        pkg = await self.db.scalar(select(PetPackage).where(
+            PetPackage.id == package_id, PetPackage.visibility.in_(("public", "official")),
+        ).with_for_update().execution_options(populate_existing=True))
         if pkg is None:
             raise PetNotFoundError(str(package_id))
+        return pkg
+
+    async def admin_set_visibility(self, package_id: UUID, visibility: str) -> PetPackage:
+        if visibility not in ("public", "official"):
+            raise PetPackageError(f"非法可见性: {visibility}")
+        pkg = await self._market_package(package_id)
+        if pkg.is_suspended:
+            raise PetPackageError("该宠物包已由管理员下架")
         pkg.visibility = visibility
         await self.db.flush()
         return pkg
 
     async def admin_takedown(self, package_id: UUID, taken_down: bool) -> PetPackage:
-        pkg = await self.db.get(PetPackage, package_id)
-        if pkg is None:
+        pkg = await self._market_package(package_id)
+        if pkg.is_suspended:
             raise PetNotFoundError(str(package_id))
         pkg.status = "taken_down" if taken_down else "active"
         await self.db.flush()
@@ -261,11 +271,7 @@ class PetService:
         pkg = await self.db.get(PetPackage, package_id)
         if pkg is None:
             raise PetNotFoundError(str(package_id))
-        allowed = (
-            pkg.owner_id == user.id
-            or user.role == "superadmin"
-            or (user.role == "admin" and pkg.tenant_id == user.tenant_id)
-        )
+        allowed = pkg.owner_id == user.id and pkg.tenant_id == user.tenant_id
         if not allowed:
             raise PetNotFoundError(str(package_id))
         return pkg
@@ -285,10 +291,18 @@ class PetService:
         await self.db.flush()
         return pet
 
-    async def activate(self, user: User, user_pet_id: UUID) -> UserPet:
-        pet = await self.db.get(UserPet, user_pet_id)
-        if pet is None or pet.user_id != user.id:
+    async def active_adoption(self, user: User, user_pet_id: UUID) -> tuple[UserPet, PetPackage]:
+        # An adoption belongs to the account. Moderation still takes effect after adoption.
+        pair = (await self.db.execute(
+            select(UserPet, PetPackage).join(PetPackage, PetPackage.id == UserPet.package_id)
+            .where(UserPet.id == user_pet_id, UserPet.user_id == user.id, PetPackage.status == "active")
+        )).first()
+        if pair is None:
             raise PetNotFoundError(str(user_pet_id))
+        return pair[0], pair[1]
+
+    async def activate(self, user: User, user_pet_id: UUID) -> UserPet:
+        pet, _ = await self.active_adoption(user, user_pet_id)
         await self.db.execute(
             update(UserPet).where(UserPet.user_id == user.id).values(is_active=False)
         )
@@ -312,7 +326,7 @@ class PetService:
         result = await self.db.execute(
             select(UserPet, PetPackage)
             .join(PetPackage, PetPackage.id == UserPet.package_id)
-            .where(UserPet.user_id == user.id)
+            .where(UserPet.user_id == user.id, PetPackage.status == "active")
             .order_by(UserPet.adopted_at.desc())
         )
         return list(result.all())
@@ -321,24 +335,20 @@ class PetService:
         result = await self.db.execute(
             select(UserPet, PetPackage)
             .join(PetPackage, PetPackage.id == UserPet.package_id)
-            .where(UserPet.user_id == user.id, UserPet.is_active.is_(True))
+            .where(UserPet.user_id == user.id, UserPet.is_active.is_(True), PetPackage.status == "active")
         )
         row = result.first()
         return (row[0], row[1]) if row is not None else None
 
     async def interact(self, user: User, user_pet_id: UUID) -> UserPet:
         """点击互动上报（播放动画由前端完成，此处仅做归属校验并返回最新实例数据）。"""
-        pet = await self.db.get(UserPet, user_pet_id)
-        if pet is None or pet.user_id != user.id:
-            raise PetNotFoundError(str(user_pet_id))
+        pet, _ = await self.active_adoption(user, user_pet_id)
         return pet
 
     # ---- 绑定智能体 ----
 
     async def set_agent(self, user: User, user_pet_id: UUID, agent_id: UUID | None) -> UserPet:
-        pet = await self.db.get(UserPet, user_pet_id)
-        if pet is None or pet.user_id != user.id:
-            raise PetNotFoundError(str(user_pet_id))
+        pet, _ = await self.active_adoption(user, user_pet_id)
         if agent_id is not None:
             from agent_platform.core.chat import load_agent
 
@@ -406,12 +416,7 @@ class PetService:
         self, user: User, user_pet_id: UUID, aliases: dict, state_mapping: dict | None
     ) -> UserPet:
         """领养者改实例级动作名覆盖 + 状态映射覆盖。aliases 空串 value 视为删除该条覆盖。"""
-        pet = await self.db.get(UserPet, user_pet_id)
-        if pet is None or pet.user_id != user.id:
-            raise PetNotFoundError(str(user_pet_id))
-        pkg = await self.db.get(PetPackage, pet.package_id)
-        if pkg is None:
-            raise PetNotFoundError(str(user_pet_id))
+        pet, pkg = await self.active_adoption(user, user_pet_id)
 
         clean_aliases: dict[str, str] = {}
         names: set[str] = set()

@@ -27,6 +27,7 @@ export const cronJobsApi = {
     message?: string | null;
     task_config?: Record<string, unknown>;
     channel_id?: string | null;
+    channel_binding_id?: string | null;
     is_active?: boolean;
   }) {
     return request<CronJob>('/cron-jobs', {
@@ -44,6 +45,7 @@ export const cronJobsApi = {
     message?: string | null;
     task_config?: Record<string, unknown>;
     channel_id?: string | null;
+    channel_binding_id?: string | null;
     is_active?: boolean;
   }) {
     return request<CronJob>(`/cron-jobs/${id}`, {

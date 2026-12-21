@@ -158,7 +158,7 @@ async def handle_view_skill(arguments: dict, user_id: str, session_id: str,
         current_user_id.set(user_id)
         await _set_rls_context(db, user_id)
 
-        skill = await SkillService.get_skill(db, skill_id, uid)
+        skill = await SkillService.get_skill(db, skill_id, uid, shared=not arguments.get("for_edit", False))
         if not skill:
             return "Error: skill not found"
 
@@ -181,6 +181,9 @@ async def handle_view_skill(arguments: dict, user_id: str, session_id: str,
                 return SkillToolOutput({"success": True, "skill_id": str(skill.id), **SkillService.snapshot(skill), "attachment_contents": text_files})
             except SkillError as exc:
                 return SkillToolOutput(exc.payload())
+        if skill.user_id != uid:
+            # Shared use must not write a recipient's session or sandbox paths to the author.
+            db.expunge(skill)
         # Update usage stats
         skill.use_count += 1
         skill.last_used_at = datetime.now(UTC)
@@ -270,7 +273,7 @@ async def handle_view_skill(arguments: dict, user_id: str, session_id: str,
             )
 
     # Execution history summary
-    if skill.execution_log:
+    if skill.user_id == uid and skill.execution_log:
         parts.append(f"\n---\n**Execution History:** {len(skill.execution_log)} executions recorded")
 
     success_rate = (
@@ -328,12 +331,14 @@ async def handle_deploy_skill_files(arguments: dict, user_id: str, session_id: s
         current_user_id.set(user_id)
         await _set_rls_context(db, user_id)
 
-        skill = await SkillService.get_skill(db, skill_id, uid)
+        skill = await SkillService.get_skill(db, skill_id, uid, shared=True)
         if not skill:
             return "Error: skill not found"
 
         if not skill.is_active:
             return "Error: skill is inactive"
+        if skill.user_id != uid:
+            db.expunge(skill)
         if not skill.files:
             return f"Skill '{skill.name}' has no files to deploy."
 

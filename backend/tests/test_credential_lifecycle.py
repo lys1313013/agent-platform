@@ -117,9 +117,10 @@ async def test_session_list_legacy_order_limit_and_opt_in_pinned_pages(auth_http
     pair = await register(auth_http, "history-order")
     uid = UUID(decode_token(pair["access_token"]).sub)
     now = datetime.now(UTC)
+    tenant_id = (await db_session.get(User, uid)).tenant_id
     # Equal timestamps force a stable ID tie-breaker across pages.
     rows = [
-        Session(id=UUID(int=i), user_id=uid, title=f"history {i}", updated_at=now)
+        Session(id=UUID(int=i), user_id=uid, tenant_id=tenant_id, title=f"history {i}", updated_at=now)
         for i in range(1, 204)
     ]
     rows[0].is_pinned = True
@@ -148,7 +149,7 @@ async def test_disabled_selection_recovery_and_object_authorization(auth_http, d
     other = Tenant(id=uuid4(), name="other", slug="other")
     agent = Agent(id=uuid4(), tenant_id=old.id, created_by=uid, name="old")
     former = Session(id=uuid4(), agent_id=agent.id, user_id=uid, title="100% former", is_pinned=True)
-    current = Session(id=uuid4(), user_id=uid, title="100% available")
+    current = Session(id=uuid4(), user_id=uid, tenant_id=other.id, title="100% available")
     db_session.add_all([other, agent, former, current, TenantMembership(user_id=uid, tenant_id=other.id)])
     old.is_active = False
     await db_session.commit()

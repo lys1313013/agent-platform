@@ -33,7 +33,11 @@ from agent_platform.core.context import (
     estimate_messages_tokens,
     generate_summary,
 )
-from agent_platform.core.execution_scope import ExecutionAccessError, require_execution_user
+from agent_platform.core.execution_scope import (
+    ExecutionAccessError,
+    bind_execution_scope,
+    require_execution_user,
+)
 from agent_platform.core.prompt import build_system_prompt
 from agent_platform.core.usage import record_llm_usage
 from agent_platform.db.connection import get_session_factory
@@ -383,13 +387,20 @@ async def _execute_task(app, room_id, run_id, task_id):
                 raise RoomExecutionError("该成员已停用、被移除或无权使用")
             workspace = await db.scalar(select(Workspace).where(
                 Workspace.id == room.workspace_id, Workspace.user_id == user.id,
+                (Workspace.tenant_id == room.tenant_id) | Workspace.tenant_id.is_(None),
             ))
             if not workspace:
                 raise RoomExecutionError("工作区不存在或无权使用")
+            if workspace.tenant_id is None:
+                from agent_platform.workspaces.service import WorkspaceService
+                workspace = await WorkspaceService.get_or_create_default(db, user.id, tenant_id=room.tenant_id)
             token = current_agent_id.set(str(agent.id))
             blacklist = set(FRONTEND_TOOL_NAMES) | {"delegate_task"}
-            await refresh_mcp_tools_for_agent(app.state.tool_executor, agent)
-            tools_list, tools_schema = filter_tools_by_agent(app.state.tool_executor, agent, extra_blacklist=blacklist)
+            with bind_execution_scope(user.id, room.tenant_id, agent_id=agent.id):
+                await refresh_mcp_tools_for_agent(app.state.tool_executor, agent)
+                tools_list, tools_schema = filter_tools_by_agent(
+                    app.state.tool_executor, agent, extra_blacklist=blacklist,
+                )
             prompt = build_system_prompt(tools=tools_list, agent_prompt=agent.system_prompt,
                                          relevant_skills=agent.skills or None)
             prompt += (

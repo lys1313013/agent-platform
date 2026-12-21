@@ -10,7 +10,7 @@ from uuid import UUID
 
 import structlog
 
-from agent_platform.core.execution_scope import execution_tenant_id
+from agent_platform.core.execution_scope import execution_tenant_id, execution_user_id
 from agent_platform.tools.builtin import BUILTIN_TOOL_NAMES
 from agent_platform.tools.mcp.adapter import MCPServerConnection, MCPToolInfo, _join_task
 
@@ -47,6 +47,12 @@ class MCPManager:
         self._reconnect_failures: dict[UUID, int] = {}
         self._reconnect_task: asyncio.Task | None = None
         self._closing = False
+
+    def configured_ids(self) -> set[UUID]:
+        return set(self._configs)
+
+    def matches_config(self, server_id: UUID, config: dict) -> bool:
+        return self._configs.get(server_id) == config
 
     def start(self) -> None:
         """Recover disconnected servers without waiting for another tool call."""
@@ -268,12 +274,24 @@ class MCPManager:
 
         await asyncio.gather(*(
             refresh(server_id) for server_id in list(self._connections)
-            if server_ids is None or str(server_id) in server_ids
+            if (server_ids is None or str(server_id) in server_ids)
+            and self._visible(server_id, execution_tenant_id())
         ))
+
+    def _visible(self, server_id: UUID, tenant_id: UUID | None) -> bool:
+        conn = self._connections.get(server_id)
+        if conn is None or conn.config.get("tenant_id") != tenant_id:
+            return False
+        actor = execution_user_id(tenant_id)
+        return conn.config.get("visibility", "tenant") == "tenant" or (
+            not conn.config.get("tenant_owned") and actor is not None
+            and actor == conn.config.get("created_by")
+        )
 
     def server_for_tool(self, name: str, tenant_id: UUID | None) -> UUID | None:
         """Resolve a model-visible name only within its owning tenant."""
-        return self._tool_to_server.get((tenant_id, name))
+        sid = self._tool_to_server.get((tenant_id, name))
+        return sid if sid is not None and self._visible(sid, tenant_id) else None
 
     def get_tool_info(self, tool_name: str) -> MCPToolInfo | None:
         """Get tool info by full name (with prefix)."""
@@ -297,7 +315,7 @@ class MCPManager:
     def iter_tools(self, tenant_id: UUID | None) -> Iterator[tuple[UUID, str, MCPToolInfo]]:
         """Enumerate routable tools with stable server identities for selection."""
         for server_id, conn in self._connections.items():
-            if conn.config.get("tenant_id") != tenant_id:
+            if not self._visible(server_id, tenant_id):
                 continue
             prefix = conn.config.get("tool_prefix") or ""
             for tool in conn.tools:
@@ -394,7 +412,7 @@ class MCPManager:
                 "tool_prefix": conn.config.get("tool_prefix"),
             }
             for server_id, conn in self._connections.items()
-            if conn.config.get("tenant_id") == tenant_id
+            if self._visible(server_id, tenant_id)
         }
 
     def get_server_tools(self, server_id: UUID) -> list[MCPToolInfo] | None:
@@ -406,5 +424,5 @@ class MCPManager:
         tenant_id = conn.config.get("tenant_id")
         return [
             tool for tool in conn.tools
-            if self.server_for_tool(f"{prefix}{tool.name}", tenant_id) == server_id
+            if self._tool_to_server.get((tenant_id, f"{prefix}{tool.name}")) == server_id
         ]

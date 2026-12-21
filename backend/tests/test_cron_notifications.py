@@ -23,7 +23,11 @@ from agent_platform.interface.routes.cron_jobs import CronJobRunOut
 
 @pytest.fixture
 def execution(monkeypatch):
+    monkeypatch.setattr("agent_platform.cron_jobs.executor.notification_binding", AsyncMock())
+    monkeypatch.setattr("agent_platform.workspaces.service.WorkspaceService.get_or_create_default",
+                        AsyncMock(return_value=SimpleNamespace(id=uuid4(), slug="default")))
     job = SimpleNamespace(id=uuid4(), user_id=uuid4(), tenant_id=uuid4(), agent_id=uuid4(),
+                          channel_binding_id=uuid4(), is_suspended=False,
                           model_id=None, channel_id=uuid4(), name="Monitor", message="仅触发信号时通知")
     run = SimpleNamespace(id=uuid4(), job_id=job.id, user_id=job.user_id, status="running",
                           delivery_status="pending", delivery_reason=None, delivery_error=None,

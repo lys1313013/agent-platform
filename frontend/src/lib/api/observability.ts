@@ -98,6 +98,7 @@ export interface ObsQuality {
 export type ObsWindow = '1h' | '24h' | '7d';
 
 export interface ObsRangeQuery {
+  scope?: 'mine' | 'tenant';
   window: ObsWindow;
   start?: string;
   end?: string;
@@ -108,6 +109,7 @@ export const observabilityApi = {
     return request<ObsOverview>(`/observability/overview${queryString(range)}`);
   },
   traces(q: {
+    scope?: 'mine' | 'tenant';
     window?: ObsWindow;
     start?: string;
     end?: string;
@@ -121,8 +123,8 @@ export const observabilityApi = {
   }) {
     return request<ObsTracePage>(`/observability/traces${queryString(q)}`);
   },
-  trace(id: string, includeChildren = false) {
-    const query = includeChildren ? '?include_children=true' : '';
+  trace(id: string, includeChildren = false, scope?: 'mine' | 'tenant') {
+    const query = queryString({ include_children: includeChildren || undefined, scope });
     return request<ObsTraceDetail>(`/observability/traces/${encodeURIComponent(id)}${query}`);
   },
   stats(q: { window?: ObsWindow; start?: string; end?: string; by?: 'model' | 'agent' | 'user' | 'tenant'; metric?: string }) {

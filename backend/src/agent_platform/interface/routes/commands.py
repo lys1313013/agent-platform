@@ -21,8 +21,8 @@ async def list_commands(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
     """Return commands visible to the current user (including dynamic skills)."""
-    cmds = registry.list_for(user)
-    dyn = await dynamic_commands(db, str(user.id))
+    cmds = await registry.list_for(db, user, user.tenant_id)
+    dyn = await dynamic_commands(db, str(user.id), user.tenant_id)
     known = {c.name for c in cmds}
     items = [*cmds, *[d for d in dyn if d.name not in known]]
     return [

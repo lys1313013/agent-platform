@@ -8,6 +8,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
@@ -78,6 +79,10 @@ class ChatRunEvent(Base):
 class Tenant(Base):
     __tablename__ = "tenants"
 
+    agent_api_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    monthly_token_limit: Mapped[int | None] = mapped_column(BigInteger)
+    active_job_limit: Mapped[int | None] = mapped_column(Integer)
+
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     name: Mapped[str] = mapped_column(String(128), nullable=False, comment="租户名称")
     slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="租户唯一标识")
@@ -123,7 +128,7 @@ class User(Base):
         PG_UUID(as_uuid=True), nullable=False, default=DEFAULT_TENANT_ID, comment="所属租户ID"
     )
     role: Mapped[str] = mapped_column(
-        String(16), default="user", comment="角色: user/admin/superadmin"
+        String(16), default="user", comment="平台角色: user/superadmin"
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, comment="是否激活")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now(), comment="创建时间")
@@ -204,6 +209,8 @@ class TenantMembership(Base):
 
     __tablename__ = "tenant_memberships"
 
+    role: Mapped[str] = mapped_column(String(16), default="member", server_default="member")
+
     tenant_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, comment="租户ID"
     )
@@ -226,6 +233,7 @@ class TenantMembership(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("role IN ('member', 'admin')", name="ck_membership_role"),
         Index("idx_tenant_memberships_user", "user_id"),
         {"comment": "租户用户成员关系表"},
     )
@@ -425,6 +433,10 @@ class LLMModel(Base):
 class Agent(Base):
     __tablename__ = "agents"
 
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    tenant_owned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     tenant_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), nullable=False, default=DEFAULT_TENANT_ID, comment="所属租户ID"
@@ -518,6 +530,7 @@ class Agent(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR NOT is_active", name="ck_agents_suspension"),
         Index("idx_agents_tenant_visibility", "tenant_id", "visibility"),
         Index("idx_agents_creator", "created_by"),
         {"comment": "智能体表"},
@@ -604,6 +617,8 @@ class AgentVersion(Base):
 
 class Session(Base):
     __tablename__ = "sessions"
+
+    tenant_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     user_id: Mapped[UUID] = mapped_column(
@@ -957,8 +972,8 @@ class DailyMemory(Base):
     )
 
     __table_args__ = (
-        Index("uq_daily_memories_shared_date", "user_id", "date", unique=True, postgresql_where=text("agent_id IS NULL")),
-        Index("uq_daily_memories_agent_date", "user_id", "agent_id", "date", unique=True, postgresql_where=text("agent_id IS NOT NULL")),
+        Index("uq_daily_memories_shared_date", "tenant_id", "user_id", "date", unique=True, postgresql_where=text("agent_id IS NULL")),
+        Index("uq_daily_memories_agent_date", "tenant_id", "user_id", "agent_id", "date", unique=True, postgresql_where=text("agent_id IS NOT NULL")),
         Index("idx_daily_memories_user_date", "user_id", "date"),
         Index("idx_daily_memories_tenant", "tenant_id"),
         {"comment": "每日记忆表(一人一天一条)"},
@@ -970,6 +985,10 @@ class DailyMemory(Base):
 
 class Skill(Base):
     __tablename__ = "skills"
+
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    tenant_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     user_id: Mapped[UUID] = mapped_column(
@@ -1027,6 +1046,7 @@ class Skill(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR NOT is_public", name="ck_skills_suspension"),
         Index("idx_skills_user", "user_id", "category", "is_active"),
         {"comment": "技能表"},
     )
@@ -1111,6 +1131,10 @@ class Trace(Base):
 class CronJob(Base):
     __tablename__ = "cron_jobs"
 
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    channel_binding_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+
     schedule_version: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), default=uuid4, server_default=text("gen_random_uuid()"))
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
@@ -1155,6 +1179,7 @@ class CronJob(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR NOT is_active", name="ck_cron_jobs_suspension"),
         Index("idx_cron_jobs_tenant", "tenant_id"),
         {"comment": "定时任务表"},
     )
@@ -1200,6 +1225,8 @@ class Workspace(Base):
     """Workspace — a named file storage entity for project isolation."""
     __tablename__ = "workspaces"
 
+    tenant_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -1232,6 +1259,9 @@ class Workspace(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "slug", name="uq_workspace_user_slug"),
         Index("idx_workspaces_user", "user_id"),
+        Index("uq_workspace_default_tenant", "user_id", "tenant_id", unique=True,
+              postgresql_where=text("is_default AND tenant_id IS NOT NULL"),
+              sqlite_where=text("is_default AND tenant_id IS NOT NULL")),
         {"comment": "工作区表"},
     )
 
@@ -1273,6 +1303,26 @@ class SandboxSession(Base):
 
 
 # ---- Token Usage ----
+
+
+class TenantUsageDaily(Base):
+    """Tenant-attributed usage. Never infer tenancy from account-level aggregates."""
+
+    __tablename__ = "tenant_usage_daily"
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    date: Mapped[datetime] = mapped_column(Date, nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    completion_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    total_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    request_count: Mapped[int] = mapped_column(BigInteger, default=0)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "date", "user_id", "model",
+                         name="uq_tenant_usage_day", postgresql_nulls_not_distinct=True),
+    )
 
 
 class TokenUsageDaily(Base):
@@ -1374,6 +1424,12 @@ class MCPServer(Base):
     """MCP (Model Context Protocol) server configuration."""
     __tablename__ = "mcp_servers"
 
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    tenant_owned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    visibility: Mapped[str] = mapped_column(String(16), default="private", server_default="private")
+    created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     tenant_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), nullable=False, default=DEFAULT_TENANT_ID, comment="所属租户ID"
@@ -1398,6 +1454,7 @@ class MCPServer(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR NOT is_active", name="ck_mcp_servers_suspension"),
         Index("idx_mcp_servers_tenant", "tenant_id"),
         {"comment": "MCP 服务器配置表"},
     )
@@ -1406,9 +1463,24 @@ class MCPServer(Base):
 # ---- Knowledge Base (RAGFlow Integration) ----
 
 
+class DatasetGrant(Base):
+    """One-use authorization to attach a platform-managed RAGFlow dataset."""
+    __tablename__ = "dataset_grants"
+
+    dataset_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    tenant_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    granted_by: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class KnowledgeBase(Base):
     """Knowledge base resource mapped to RAGFlow dataset."""
     __tablename__ = "knowledge_bases"
+
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    tenant_owned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     tenant_id: Mapped[UUID] = mapped_column(
@@ -1436,6 +1508,7 @@ class KnowledgeBase(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR NOT is_active", name="ck_knowledge_bases_suspension"),
         Index("idx_knowledge_bases_dataset_id", "dataset_id"),
         Index("idx_knowledge_bases_tenant_visibility", "tenant_id", "visibility"),
         {"comment": "知识库表"},
@@ -1471,6 +1544,10 @@ class GraphKnowledgeBase(Base):
     """Graph knowledge base — entities & relationships extracted from documents."""
     __tablename__ = "graph_knowledge_bases"
 
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    tenant_owned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     tenant_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), nullable=False, default=DEFAULT_TENANT_ID, comment="所属租户ID"
@@ -1492,6 +1569,7 @@ class GraphKnowledgeBase(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR NOT is_active", name="ck_graph_knowledge_bases_suspension"),
         Index("idx_graph_kbs_tenant_visibility", "tenant_id", "visibility"),
         {"comment": "图谱知识库"},
     )
@@ -1720,6 +1798,14 @@ class RemoteTool(Base):
     """Custom remote tool configuration — maps a REST API endpoint to an Agent-callable tool."""
     __tablename__ = "remote_tools"
 
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    configured_name: Mapped[str | None] = mapped_column(String(64))
+
+    tenant_owned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    visibility: Mapped[str] = mapped_column(String(16), default="private", server_default="private")
+    created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     tenant_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), comment="所属租户ID（历史数据为空时仅超级管理员可管理）"
@@ -1745,6 +1831,7 @@ class RemoteTool(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR NOT is_active", name="ck_remote_tools_suspension"),
         Index("idx_remote_tools_name", "name"),
         Index("idx_remote_tools_tenant", "tenant_id"),
         Index("idx_remote_tools_active", "is_active"),
@@ -1758,6 +1845,11 @@ class RemoteTool(Base):
 class ChannelConfig(Base):
     """IM 渠道配置 — 承载飞书/企微/钉钉等渠道的凭证与运行模式。"""
     __tablename__ = "channel_configs"
+
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+    tenant_owned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    visibility: Mapped[str] = mapped_column(String(16), default="private", server_default="private")
 
     transport_version: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), default=uuid4, server_default=text("gen_random_uuid()"))
 
@@ -1809,6 +1901,7 @@ class ChannelConfig(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR status != 'enabled'", name="ck_channel_configs_suspension"),
         Index("idx_channel_configs_tenant", "tenant_id"),
         Index("idx_channel_configs_agent", "agent_id"),
         Index("idx_channel_configs_channel_key", "channel_key"),
@@ -1968,6 +2061,8 @@ class PetPackage(Base):
     """宠物包：兼容 Codex ~/.codex/pets 格式（pet.json + spritesheet.webp）。"""
     __tablename__ = "pet_packages"
 
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, comment="主键ID")
     name: Mapped[str] = mapped_column(String(128), nullable=False, comment="宠物标识(pet.json 的 id)")
     display_name: Mapped[str] = mapped_column(String(256), nullable=False, comment="展示名称")
@@ -2012,6 +2107,7 @@ class PetPackage(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("NOT is_suspended OR status != 'active'", name="ck_pet_packages_suspension"),
         Index("idx_pet_packages_tenant_visibility", "tenant_id", "visibility"),
         Index("idx_pet_packages_owner", "owner_id"),
         {"comment": "宠物包表(Codex格式兼容)"},

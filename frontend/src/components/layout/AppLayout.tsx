@@ -32,6 +32,7 @@ import {
   RightOutlined,
   BgColorsOutlined,
   HistoryOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { Dropdown, Avatar, Select, Modal, Drawer, App } from 'antd';
 import type { MenuProps } from 'antd';
@@ -46,7 +47,7 @@ import { frontendActionRegistry } from '@/lib/uiActions/registry';
 import { captureScreenshot, snapshotEngine } from '@/lib/uiActions/snapshot';
 
 export default function AppLayout() {
-  const { logout, role, username, tenantName } = useAuthStore();
+  const { logout, role, permissions, username, tenantName } = useAuthStore();
   const isMobile = useMediaQuery('(max-width: 1023px)');
   const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia('(min-width: 1280px)').matches);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -57,16 +58,26 @@ export default function AppLayout() {
     name: string;
     is_active: boolean;
     is_current: boolean;
+    tenant_role: 'admin' | 'member';
   }>>([]);
   const location = useLocation();
   const navigate = useNavigate();
 
-  const isAdmin = role === 'admin' || role === 'superadmin';
+  const isAdmin = permissions.includes('members.manage');
+  const activeMember = permissions.includes('resources.own');
+  const [switching, setSwitching] = useState(false);
   const isSuperAdmin = role === 'superadmin';
 
   useEffect(() => {
-    settingsApi.listTenants().then(setTenantOptions).catch(() => {});
-  }, []);
+    // A platform operator may change their own memberships without navigating.
+    let current = true;
+    settingsApi.listTenants().then(options => {
+      if (current) setTenantOptions(options);
+    }).catch(() => {
+      if (current) setTenantOptions([]);
+    });
+    return () => { current = false; };
+  }, [permissions]);
 
   // ---- 页内浏览器操作（docs/22-浏览器页面自动化）----
   // 启动 runner + 快照引擎 observer + 注册 router.navigate + 注册全局导航动作（nav.goto_*）
@@ -141,12 +152,8 @@ export default function AppLayout() {
       items: [
         { path: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' },
         { path: '/usage', icon: <BarChartOutlined />, label: '用量统计' },
-        ...(isAdmin
-          ? [
-              { path: '/observability', icon: <LineChartOutlined />, label: '可观测性' },
-              { path: '/execution-traces', icon: <ApartmentOutlined />, label: '执行追踪' },
-            ]
-          : []),
+        { path: '/observability', icon: <LineChartOutlined />, label: '运行观测' },
+        { path: '/execution-traces', icon: <ApartmentOutlined />, label: '执行追踪' },
       ],
     },
     {
@@ -158,18 +165,14 @@ export default function AppLayout() {
         { path: '/skills', icon: <ThunderboltOutlined />, label: '技能' },
         { path: '/memory', icon: <BulbOutlined />, label: '记忆' },
         { path: '/pets', icon: <SmileOutlined />, label: '宠物' },
-        ...(isAdmin
-          ? [
-              {
-                label: '定时任务',
-                icon: <ClockCircleOutlined />,
-                children: [
-                  { path: '/cron-jobs', icon: <ClockCircleOutlined />, label: '任务列表', exact: true },
-                  { path: '/cron-jobs/runs', icon: <HistoryOutlined />, label: '执行记录' },
-                ],
-              },
-            ]
-          : []),
+        {
+          label: '定时任务',
+          icon: <ClockCircleOutlined />,
+          children: [
+            { path: '/cron-jobs', icon: <ClockCircleOutlined />, label: '任务列表', exact: true },
+            { path: '/cron-jobs/runs', icon: <HistoryOutlined />, label: '执行记录' },
+          ],
+        },
       ],
     },
     {
@@ -177,46 +180,39 @@ export default function AppLayout() {
       label: '资源与集成',
       items: [
         { path: '/channels', icon: <MessageOutlined />, label: '渠道管理' },
-        ...(isAdmin
-          ? [
-              { path: '/models', icon: <ApiOutlined />, label: '模型管理' },
-              {
-                label: '知识库',
-                icon: <DatabaseOutlined />,
-                children: [
-                  { path: '/knowledge-graph', icon: <ApartmentOutlined />, label: '知识图谱' },
-                  { path: '/knowledge', icon: <DatabaseOutlined />, label: 'RAGFlow 知识库' },
-                ],
-              },
-              { path: '/mcp-servers', icon: <CloudServerOutlined />, label: 'MCP 服务' },
-              { path: '/remote-tools', icon: <GlobalOutlined />, label: '远程工具' },
-            ]
-          : []),
+        {
+          label: '知识库',
+          icon: <DatabaseOutlined />,
+          children: [
+            { path: '/knowledge-graph', icon: <ApartmentOutlined />, label: '知识图谱' },
+            { path: '/knowledge', icon: <DatabaseOutlined />, label: 'RAGFlow 知识库' },
+          ],
+        },
+        { path: '/mcp-servers', icon: <CloudServerOutlined />, label: 'MCP 服务' },
+        { path: '/remote-tools', icon: <GlobalOutlined />, label: '远程工具' },
         { path: '/workspaces', icon: <FolderOpenOutlined />, label: '工作区文件' },
       ],
     },
-    ...(isAdmin || isSuperAdmin
-      ? [
-          {
-            key: 'system',
-            label: '系统管理',
-            items: [
-              ...(isSuperAdmin
-                ? [
-                    { path: '/system-config', icon: <SettingOutlined />, label: '系统配置' },
-                    { path: '/web-tools', icon: <SearchOutlined />, label: 'Web 工具' },
-                  ]
-                : []),
-              ...(isSuperAdmin
-                ? [
-                    { path: '/users', icon: <TeamOutlined />, label: '用户管理' },
-                    { path: '/tenants', icon: <UsergroupAddOutlined />, label: '租户管理' },
-                  ]
-                : []),
-            ],
-          },
-        ]
-      : []),
+    ...(isAdmin ? [{
+      key: 'tenant',
+      label: '租户管理',
+      items: [
+        { path: '/governance', icon: <SafetyCertificateOutlined />, label: '租户治理' },
+        { path: '/members', icon: <TeamOutlined />, label: '租户成员' },
+        { path: '/models', icon: <ApiOutlined />, label: '模型管理' },
+      ],
+    }] : []),
+    ...(isSuperAdmin ? [{
+      key: 'system',
+      label: '平台管理',
+      items: [
+        { path: '/platform', icon: <DashboardOutlined />, label: '平台概况与审计' },
+        { path: '/tenants', icon: <UsergroupAddOutlined />, label: '租户管理' },
+        { path: '/users', icon: <TeamOutlined />, label: '用户管理' },
+        { path: '/system-config', icon: <SettingOutlined />, label: '系统配置' },
+        { path: '/web-tools', icon: <SearchOutlined />, label: 'Web 工具' },
+      ],
+    }] : []),
     {
       key: 'personal',
       label: '个人',
@@ -226,7 +222,7 @@ export default function AppLayout() {
         { path: '/settings', icon: <SettingOutlined />, label: '设置' },
       ],
     },
-  ];
+  ].filter(group => activeMember || group.key === 'system');
 
   // 精确匹配或按路径段前缀匹配，避免 /knowledge 误匹配 /knowledge-graph
   const isPathActive = (path: string, exact?: boolean) => {
@@ -243,8 +239,11 @@ export default function AppLayout() {
     return item.children?.some((child) => isPathActive(child.path ?? '', child.exact)) ?? false;
   };
 
+  const platformPage = isSuperAdmin && (
+    location.pathname === '/' || navGroups.some(group => group.key === 'system' && group.items.some(isItemActive))
+  );
   const activeGroupKey =
-    navGroups.find((group) => group.items.some(isItemActive))?.key ?? navGroups[0].key;
+    navGroups.find((group) => group.items.some(isItemActive))?.key ?? navGroups[0]?.key ?? '';
 
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
     try {
@@ -515,19 +514,22 @@ export default function AppLayout() {
         </div>
 
         <div className="flex items-center gap-2">
-          {tenantOptions.length > 1 ? (
+          {tenantOptions.length > 1 || (!activeMember && tenantOptions.length > 0) ? (
             <Select
               aria-label="当前租户"
+              loading={switching} disabled={switching} placeholder="切换租户"
               size="small"
               className="w-28 sm:w-40"
               value={tenantOptions.find((tenant) => tenant.is_current)?.id}
               options={tenantOptions
                 .filter((tenant) => tenant.is_active)
-                .map((tenant) => ({ value: tenant.id, label: tenant.name }))}
+                .map((tenant) => ({ value: tenant.id, label: tenant.name + (tenant.tenant_role === 'admin' ? ' · 管理员' : ' · 成员') }))}
               onChange={async (tenantId) => {
-                if (!confirmDiscardChanges()) return;
+                if (switching || !confirmDiscardChanges()) return;
+                setSwitching(true);
                 try { await settingsApi.switchTenant(tenantId); tenantSwitched(); clearUnsavedChanges(); window.location.reload(); }
                 catch (error) { message.error(error instanceof Error ? error.message : '切换租户失败，请重试'); }
+                finally { setSwitching(false); }
               }}
             />
           ) : tenantName ? (
@@ -558,10 +560,12 @@ export default function AppLayout() {
 
         {/* Main content */}
         <main id="main-content" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-          <Outlet />
+          {activeMember || platformPage
+            ? <Outlet />
+            : <div className="p-8" role="status">当前租户不可用，请切换租户或联系管理员。</div>}
         </main>
       </div>
-      <PetWidget />
+      {activeMember && <PetWidget />}
       <VirtualCursor />
       <Modal
         open={skinOpen}

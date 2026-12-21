@@ -16,7 +16,7 @@ from agent_platform.auth.dependencies import get_execution_user
 from agent_platform.core.execution_scope import ExecutionAccessError
 from agent_platform.cron_jobs.service import CronJobService
 from agent_platform.db.connection import get_db
-from agent_platform.db.models import CronJob, CronJobRun, Tenant, TenantMembership, User
+from agent_platform.db.models import AuditLog, CronJob, CronJobRun, Tenant, TenantMembership, User
 from agent_platform.interface.routes.cron_jobs import router
 
 
@@ -29,7 +29,7 @@ def sqlite_jsonb(_type, _compiler, **_kwargs):
 async def env(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'cron.db'}")
     async with engine.begin() as conn:
-        for model in (Tenant, User, TenantMembership, CronJob, CronJobRun):
+        for model in (AuditLog, Tenant, User, TenantMembership, CronJob, CronJobRun):
             await conn.run_sync(model.__table__.create)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as db:

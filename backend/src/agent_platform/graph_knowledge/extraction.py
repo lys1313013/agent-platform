@@ -32,6 +32,7 @@ from agent_platform.db.models import (
     GraphKnowledgeBase,
     GraphRelationship,
 )
+from agent_platform.llm.catalog import available_model_filter
 
 logger = structlog.get_logger(__name__)
 
@@ -80,13 +81,14 @@ async def _get_default_provider(tenant_id: UUID):
             result = await db.execute(
                 select(LLMModel)
                 .options(selectinload(LLMModel.provider))
-                .where(LLMModel.is_default, LLMModel.is_active, LLMModel.tenant_id == tenant_id)
+                .where(LLMModel.is_default, available_model_filter(tenant_id))
                 .limit(1)
             )
             model = result.scalar_one_or_none()
         if not model or not model.provider or not model.provider.is_active or model.provider.tenant_id != tenant_id:
             return None, None
         provider = create_provider(
+            tenant_id=tenant_id,
             provider=model.provider.provider_type,
             model=model.model_name,
             base_url=model.provider.base_url,
@@ -242,6 +244,15 @@ async def claim_job(factory) -> tuple[UUID, UUID, UUID] | None:
         return job.id, job.knowledge_base_id, token
 
 
+async def authorize_graph_write(db, kb, user_id):
+    from agent_platform.auth.permissions import can_manage, is_tenant_admin
+
+    await require_execution_user(db, user_id, kb.tenant_id)
+    manager = kb.tenant_owned and await is_tenant_admin(db, user_id, kb.tenant_id)
+    if not kb.is_active or not can_manage(kb, user_id, kb.tenant_id, manager):
+        raise ExecutionAccessError("知识库已停用或没有管理权限")
+
+
 async def _owned_job(db, claim):
     job_id, kb_id, token = claim
     # Serialize mutations with job admission/deletion using the same lock order.
@@ -251,12 +262,10 @@ async def _owned_job(db, claim):
         GraphExtractionJob.lease_token == token).with_for_update())
     if job is None:
         return None, None
-    if kb is None or (kb.visibility != "tenant" and kb.created_by != job.created_by):
-        raise ExecutionAccessError("知识库不存在或已不可见")
+    if kb is None:
+        raise ExecutionAccessError("知识库不存在")
     await set_db_user(db, job.created_by)
-    user = await require_execution_user(db, job.created_by, kb.tenant_id)
-    if user.role not in {"admin", "superadmin"}:
-        raise ExecutionAccessError("图谱抽取需要管理员权限")
+    await authorize_graph_write(db, kb, job.created_by)
     return job, kb
 
 

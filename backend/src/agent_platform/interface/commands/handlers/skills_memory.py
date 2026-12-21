@@ -21,7 +21,7 @@ from ..registry import command
 async def cmd_skills(ctx: CommandContext) -> CommandResult:
     result = await ctx.db.execute(
         select(Skill)
-        .where(Skill.user_id == UUID(ctx.user_id), Skill.is_active)
+        .where(Skill.user_id == UUID(ctx.user_id), Skill.tenant_id == ctx.tenant_id, Skill.is_active)
         .order_by(Skill.category, Skill.created_at)
     )
     skills = list(result.scalars().all())

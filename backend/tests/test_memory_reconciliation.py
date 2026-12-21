@@ -13,6 +13,8 @@ from agent_platform.db.models import Memory
 from agent_platform.memory.reconciliation import reconcile_memory
 from agent_platform.memory.service import MemoryService
 
+pytestmark = pytest.mark.usefixtures("memory_tenant_scope")
+
 
 @pytest.fixture
 def db_session(monkeypatch):
@@ -193,7 +195,7 @@ async def test_tool_and_extraction_call_reconciliation_without_database(monkeypa
     reconcile.reset_mock()
     # Background authorization checks browser privacy, then the source Session and Agent tenant,
     # then the active user/membership. A bare UUID is not a Session object.
-    db.scalar.side_effect = [False, SimpleNamespace(agent_id=agent), tenant, SimpleNamespace(id=uid)]
+    db.scalar.side_effect = [False, SimpleNamespace(agent_id=agent, tenant_id=tenant), tenant, SimpleNamespace(id=uid)]
     provider = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content=json.dumps({
         'l2_memories': [{'content': '正在学英语'}], 'l3_summary': '',
     }))))

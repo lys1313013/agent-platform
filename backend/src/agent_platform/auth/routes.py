@@ -22,6 +22,7 @@ from agent_platform.auth.password import (
     async_hash_password,
     async_verify_password,
 )
+from agent_platform.auth.permissions import platform_role
 from agent_platform.core.config import settings
 from agent_platform.db import (
     RefreshToken,
@@ -66,7 +67,7 @@ def _issue_tokens(db: AsyncSession, user: User, record: RefreshToken | None = No
         db.add(record)
     record.token_hash = _hash_token(refresh)
     record.expires_at = datetime.now(UTC) + timedelta(days=settings.jwt.refresh_token_expire_days)
-    return TokenPair(access_token=create_access_token(user.id, user.role, user.credential_version),
+    return TokenPair(access_token=create_access_token(user.id, platform_role(user), user.credential_version),
                      refresh_token=refresh)
 
 
@@ -81,6 +82,10 @@ async def _ensure_login_tenant(db: AsyncSession, user: User) -> None:
         .order_by((Tenant.id == user.tenant_id).desc(), Tenant.created_at, Tenant.id).limit(1)
     )
     if tenant_id is None:
+        if platform_role(user) == "superadmin":
+            # Platform recovery and global configuration remain available. Every
+            # business endpoint independently requires a live tenant membership.
+            return
         raise HTTPException(403, "Account has no active tenant")
     if tenant_id != user.tenant_id:
         user.tenant_id = tenant_id
@@ -130,7 +135,7 @@ async def register(
     )
     db.add(user)
     await db.flush()
-    db.add(TenantMembership(tenant_id=tenant.id, user_id=user.id))
+    db.add(TenantMembership(tenant_id=tenant.id, user_id=user.id, role="admin"))
 
     # Create profile + config
     db.add(UserProfile(user_id=user.id, tenant_id=tenant.id))

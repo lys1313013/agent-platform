@@ -37,7 +37,7 @@ class SecurityError(Exception):
     """Raised when a tool call violates security policy."""
 
 
-def visible_registry_tools(tool_executor, tenant_id: UUID | None) -> list:
+def visible_registry_tools(tool_executor, tenant_id: UUID | None, user_id: UUID | None = None, *, include_remote: bool = True) -> list:
     """Registry tools minus remote tools owned by another tenant.
 
     Only a real RemoteToolManager participates: tests and callers may pass a
@@ -47,11 +47,11 @@ def visible_registry_tools(tool_executor, tenant_id: UUID | None) -> list:
 
     tools = tool_executor.registry.list_tools()
     manager = getattr(tool_executor, "remote_manager", None)
-    if not isinstance(manager, RemoteToolManager) or not isinstance(tenant_id, UUID):
+    if not isinstance(manager, RemoteToolManager):
         return tools
     return [
         tool for tool in tools
-        if not manager.is_remote_tool(tool.name) or manager.is_visible(tool.name, tenant_id)
+        if not manager.is_remote_tool(tool.name) or (include_remote and manager.is_visible(tool.name, tenant_id, user_id))
     ]
 
 
@@ -478,12 +478,14 @@ class ToolExecutor:
 
         from sqlalchemy import select
 
+        from agent_platform.auth.permissions import visible_filter
         from agent_platform.core.execution_scope import (
             execution_tenant_id,
             require_execution_user,
         )
         from agent_platform.db.connection import get_session_factory
         from agent_platform.db.models import MCPServer
+        from agent_platform.tools.mcp.config import server_config
 
         uid = UUID(user_id)
         tenant = execution_tenant_id(uid)
@@ -492,12 +494,14 @@ class ToolExecutor:
         server_id = self.mcp_manager.server_for_tool(tool_name, tenant)
         async with get_session_factory()() as db:
             await require_execution_user(db, uid, tenant)
-            server = await db.scalar(select(MCPServer.id).where(
-                MCPServer.id == server_id, MCPServer.tenant_id == tenant, MCPServer.is_active,
+            server = await db.scalar(select(MCPServer).where(
+                MCPServer.id == server_id, visible_filter(MCPServer, uid, tenant), MCPServer.is_active,
             ))
             if server is None:
                 raise SecurityError("MCP service is not available in the execution tenant")
-            return server
+            if not self.mcp_manager.matches_config(server.id, server_config(server)):
+                raise SecurityError("MCP 服务配置已变更，请等待重新连接")
+            return server.id
 
     async def _authorize_remote_tool(self, tool_name: str, user_id: str) -> RemoteToolConfig:
         """A remote tool may only run in the tenant that owns its configuration."""
@@ -505,6 +509,7 @@ class ToolExecutor:
 
         from sqlalchemy import select
 
+        from agent_platform.auth.permissions import visible_filter
         from agent_platform.core.execution_scope import (
             execution_tenant_id,
             require_execution_user,
@@ -524,7 +529,7 @@ class ToolExecutor:
             await require_execution_user(db, uid, tenant)
             row = await db.scalar(select(RemoteTool).where(
                 RemoteTool.id == config.id, RemoteTool.name == tool_name,
-                RemoteTool.tenant_id == tenant, RemoteTool.is_active,
+                visible_filter(RemoteTool, uid, tenant), RemoteTool.is_active,
             ))
             if row is None or row.method != config.method:
                 raise SecurityError("Remote tool is disabled or has changed")

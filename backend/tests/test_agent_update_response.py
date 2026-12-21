@@ -46,7 +46,7 @@ async def agent_config(db_session: AsyncSession):
     )
     resources = {
         "skill_ids": [
-            Skill(id=uuid4(), user_id=owner.id, name=f"skill {index}")
+            Skill(id=uuid4(), tenant_id=tenant.id, user_id=owner.id, name=f"skill {index}")
             for index in range(2)
         ],
         "knowledge_base_ids": [

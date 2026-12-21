@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent_platform.auth.permissions import is_tenant_admin
+
 from .models import Command
 
-# Command permissions are coarse-grained; user/admin derived from User.role.
-_ADMIN_ROLES = {"admin", "superadmin"}
 
-
-def _allowed(user: Any, permission: str) -> bool:
-    if permission == "admin":
-        return getattr(user, "role", "user") in _ADMIN_ROLES
-    return True
+async def _allowed(db, user: Any, tenant_id, permission: str) -> bool:
+    if permission == "user":
+        return True
+    if permission == "admin" and db is not None:
+        return await is_tenant_admin(db, user.id, tenant_id)
+    return False
 
 
 class CommandRegistry:
@@ -33,8 +34,9 @@ class CommandRegistry:
         """Deduplicated list of unique commands (aliases share an object)."""
         return list({id(c): c for c in self._commands.values()}.values())
 
-    def list_for(self, user: Any) -> list[Command]:
-        return [c for c in self.all() if not c.hidden and _allowed(user, c.permission)]
+    async def list_for(self, db, user: Any, tenant_id) -> list[Command]:
+        admin = await _allowed(db, user, tenant_id, "admin")
+        return [c for c in self.all() if not c.hidden and (c.permission == "user" or (admin and c.permission == "admin"))]
 
 
 registry = CommandRegistry()

@@ -8,10 +8,18 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.auth.dependencies import AdminUser, CurrentUser
+from agent_platform.auth.dependencies import CurrentUser
+from agent_platform.auth.permissions import (
+    audit,
+    check_creation,
+    is_tenant_admin,
+    management_condition,
+    require_operational,
+)
+from agent_platform.channels.access import channel_access
 from agent_platform.channels.binding import (
     BindCodeError,
     BindCodeInvalid,
@@ -29,6 +37,7 @@ from agent_platform.db.models import (
     ChannelInboxEvent,
     ChannelInboxLease,
     ChannelSessionMapping,
+    CronJob,
 )
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
@@ -87,6 +96,8 @@ def _validate_wecom_agentid(extra_config: dict) -> int:
 
 
 class ChannelCreate(BaseModel):
+    visibility: str = Field(default="private", pattern="^(private|tenant)$")
+    tenant_owned: bool = False
     name: str = Field(..., min_length=1, max_length=128)
     channel_type: str = Field(default="feishu", pattern=r"^(feishu|dingtalk|wecom|wecom_bot)$")
     agent_id: UUID
@@ -101,6 +112,7 @@ class ChannelCreate(BaseModel):
 
 
 class ChannelUpdate(BaseModel):
+    visibility: str | None = Field(default=None, pattern="^(private|tenant)$")
     name: str | None = None
     agent_id: UUID | None = None
     app_id: str | None = None
@@ -114,6 +126,10 @@ class ChannelUpdate(BaseModel):
 
 
 class ChannelOut(BaseModel):
+    visibility: str
+    tenant_owned: bool
+    bindings_count: int = 0
+    jobs_count: int = 0
     id: UUID
     channel_type: str
     name: str
@@ -131,6 +147,16 @@ class ChannelOut(BaseModel):
     webhook_url: str | None = None
 
     model_config = {"from_attributes": True}
+
+
+class ChannelOption(BaseModel):
+    id: UUID
+    channel_type: str
+    name: str
+    status: str
+    is_mine: bool
+    tenant_owned: bool
+    matches_agent: bool
 
 
 class ChannelBindingOut(BaseModel):
@@ -173,6 +199,8 @@ def _validate_feishu_webhook_auth(
 def _channel_to_dict(ch: ChannelConfig) -> dict:
     result = {
         "id": ch.id,
+        "visibility": ch.visibility,
+        "tenant_owned": ch.tenant_owned,
         "channel_type": ch.channel_type,
         "name": ch.name,
         "agent_id": ch.agent_id,
@@ -182,8 +210,8 @@ def _channel_to_dict(ch: ChannelConfig) -> dict:
         "channel_key": ch.channel_key,
         "tool_blacklist": ch.tool_blacklist or [],
         "enable_streaming": ch.enable_streaming,
-        "extra_config": ch.extra_config or {},
-        "last_error": ch.last_error,
+        "extra_config": {"agentid": ch.extra_config["agentid"]} if ch.channel_type == "wecom" and "agentid" in (ch.extra_config or {}) else {},
+        "last_error": "启动失败，请检查渠道凭证和连接配置后重新启用" if ch.last_error else None,
         "created_at": ch.created_at.isoformat() if ch.created_at else "",
         "updated_at": ch.updated_at.isoformat() if ch.updated_at else "",
     }
@@ -230,34 +258,55 @@ def _sensitive_config_changed(channel: ChannelConfig, req: ChannelUpdate) -> boo
 
 @router.get("", response_model=list[ChannelOut])
 async def list_channels(
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
-    """List channels in the current tenant for administrators."""
+    """Return configuration only to personal owners and public channel managers."""
     result = await db.execute(
-        select(ChannelConfig)
-        .where(ChannelConfig.tenant_id == user.tenant_id)
+        select(ChannelConfig,
+               select(func.count(ChannelBinding.id)).where(ChannelBinding.channel_id == ChannelConfig.id,
+                   ChannelBinding.tenant_id == user.tenant_id).correlate(ChannelConfig).scalar_subquery(),
+               select(func.count(CronJob.id)).where(CronJob.channel_id == ChannelConfig.id,
+                   CronJob.tenant_id == user.tenant_id).correlate(ChannelConfig).scalar_subquery())
+        .where(management_condition(ChannelConfig, user.id, user.tenant_id))
         .order_by(ChannelConfig.created_at.desc())
     )
-    return [_channel_to_dict(ch) for ch in result.scalars().all()]
+    return [dict(_channel_to_dict(ch), bindings_count=bindings, jobs_count=jobs)
+            for ch, bindings, jobs in result.all()]
+
+
+@router.get("/available", response_model=list[ChannelOption])
+async def available_channels(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)],
+                             agent_id: UUID | None = None, bound_only: bool = False) -> list[dict]:
+    """Minimal binding/notification picker. Never return transport settings or secrets."""
+    query = select(ChannelConfig).where(channel_access(user.tenant_id, user.id))
+    if bound_only:
+        query = query.where(ChannelConfig.status == "enabled", select(ChannelBinding.id).where(
+            ChannelBinding.tenant_id == user.tenant_id, ChannelBinding.user_id == user.id,
+            ChannelBinding.channel_id == ChannelConfig.id).exists())
+    rows = await db.scalars(query.order_by(ChannelConfig.name))
+    return [{"id": ch.id, "name": ch.name, "channel_type": ch.channel_type, "status": ch.status,
+             "is_mine": not ch.tenant_owned and ch.created_by == user.id, "tenant_owned": ch.tenant_owned,
+             "matches_agent": ch.agent_id == agent_id} for ch in rows]
 
 
 @router.post("", response_model=ChannelOut, status_code=201)
 async def create_channel(
     req: ChannelCreate,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Validate, save, and start a new channel by default."""
     conn_mgr = getattr(request.app.state, "channel_connection_manager", None)
     if conn_mgr is None:
         raise HTTPException(status_code=503, detail="渠道管理器未初始化")
-    # Verify agent exists and belongs to tenant
+    await check_creation(db, user, req.tenant_owned, req.visibility)
+    # Only a manager may connect a new external bot to an agent.
     agent_result = await db.execute(
         select(Agent).where(
             Agent.id == req.agent_id,
-            Agent.tenant_id == user.tenant_id,
+            management_condition(Agent, user.id, user.tenant_id),
             Agent.is_active,
         )
     )
@@ -276,6 +325,7 @@ async def create_channel(
     )
 
     channel = ChannelConfig(
+        visibility=req.visibility, tenant_owned=req.tenant_owned,
         tenant_id=user.tenant_id,
         channel_type=req.channel_type,
         name=req.name,
@@ -289,19 +339,21 @@ async def create_channel(
         channel_key=secrets.token_urlsafe(32),
         tool_blacklist=req.tool_blacklist,
         enable_streaming=req.enable_streaming,
-        extra_config=req.extra_config,
+        extra_config={"agentid": _validate_wecom_agentid(req.extra_config)} if req.channel_type == "wecom" else {},
         created_by=user.id,
     )
     db.add(channel)
+    await db.flush()
+    audit(db, user.id, user.tenant_id, "channel.create", channel.id, visibility=channel.visibility)
     await db.commit()
     await db.refresh(channel)
     try:
         await conn_mgr.start_channel(channel)
-    except Exception as e:
+    except Exception:
         # Creation succeeded: return the saved channel with an actionable error
         # rather than encouraging a duplicate submission of the create form.
         channel.status = "error"
-        channel.last_error = str(e)
+        channel.last_error = "启动失败，请检查渠道凭证和连接配置后重新启用"
         await db.commit()
     await db.refresh(channel)
     return _channel_to_dict(channel)
@@ -311,7 +363,7 @@ async def create_channel(
 async def update_channel(
     channel_id: UUID,
     req: ChannelUpdate,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
 ) -> dict:
@@ -319,7 +371,7 @@ async def update_channel(
     result = await db.execute(
         select(ChannelConfig).where(
             ChannelConfig.id == channel_id,
-            ChannelConfig.tenant_id == user.tenant_id,
+            management_condition(ChannelConfig, user.id, user.tenant_id),
         ).with_for_update()
     )
     channel = result.scalar_one_or_none()
@@ -333,6 +385,17 @@ async def update_channel(
     )
     sensitive_changed = _sensitive_config_changed(channel, req)
 
+    if req.visibility is not None and req.visibility != channel.visibility:
+        if channel.tenant_owned and req.visibility != "tenant":
+            raise HTTPException(422, "租户公共渠道不能转为个人私有")
+        if req.visibility == "private" and await db.scalar(select(ChannelBinding.id).where(
+            ChannelBinding.channel_id == channel_id, ChannelBinding.user_id != user.id).limit(1)):
+            raise HTTPException(409, "仍有其他成员绑定此渠道，请先解除绑定")
+        channel.visibility = req.visibility
+    if req.app_id is not None and req.app_id != channel.app_id and await db.scalar(
+        select(ChannelBinding.id).where(ChannelBinding.channel_id == channel_id).limit(1)
+    ):
+        raise HTTPException(409, "更换应用前请先解除原账号绑定")
     if req.name is not None:
         channel.name = req.name
     if req.agent_id is not None:
@@ -340,7 +403,7 @@ async def update_channel(
         agent_result = await db.execute(
             select(Agent).where(
                 Agent.id == req.agent_id,
-                Agent.tenant_id == user.tenant_id,
+                management_condition(Agent, user.id, user.tenant_id),
                 Agent.is_active,
             )
         )
@@ -358,12 +421,14 @@ async def update_channel(
     if req.mode is not None:
         channel.mode = req.mode
     if req.extra_config is not None:
-        channel.extra_config = req.extra_config
+        channel.extra_config = ({"agentid": _validate_wecom_agentid(req.extra_config)}
+                                if channel.channel_type == "wecom" else {})
     if req.tool_blacklist is not None:
         channel.tool_blacklist = req.tool_blacklist
     if req.enable_streaming is not None:
         channel.enable_streaming = req.enable_streaming
 
+    audit(db, user.id, user.tenant_id, "channel.update", channel_id, fields=sorted(req.model_fields_set))
     # If credentials or mode actually changed while enabled, force re-enable.
     # Merely resubmitting the existing mode must not stop a working channel.
     if sensitive_changed:
@@ -383,20 +448,21 @@ async def update_channel(
 async def enable_channel(
     channel_id: UUID,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Enable a channel and start its transport."""
     result = await db.execute(
         select(ChannelConfig).where(
             ChannelConfig.id == channel_id,
-            ChannelConfig.tenant_id == user.tenant_id,
+            management_condition(ChannelConfig, user.id, user.tenant_id),
         ).with_for_update()
     )
     channel = result.scalar_one_or_none()
     if channel is None:
         raise HTTPException(status_code=404, detail="渠道不存在")
 
+    require_operational(channel)
     conn_mgr = getattr(request.app.state, "channel_connection_manager", None)
     if conn_mgr is None:
         raise HTTPException(status_code=503, detail="渠道管理器未初始化")
@@ -420,6 +486,7 @@ async def enable_channel(
         channel.status = "enabled"
         channel.last_error = None
         await conn_mgr.start_channel(channel)
+        audit(db, user.id, user.tenant_id, "channel.enable", channel.id)
         await db.commit()
         await db.refresh(channel)
 
@@ -428,23 +495,23 @@ async def enable_channel(
         raise
     except Exception as e:
         channel.status = "error"
-        channel.last_error = str(e)
+        channel.last_error = "启动失败，请检查渠道凭证和连接配置后重新启用"
         await db.commit()
-        raise HTTPException(status_code=500, detail=f"启用渠道失败: {e}")
+        raise HTTPException(status_code=502, detail=channel.last_error) from e
 
 
 @router.post("/{channel_id}/disable", response_model=ChannelOut)
 async def disable_channel(
     channel_id: UUID,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Disable a channel and release its connection resources."""
     result = await db.execute(
         select(ChannelConfig).where(
             ChannelConfig.id == channel_id,
-            ChannelConfig.tenant_id == user.tenant_id,
+            management_condition(ChannelConfig, user.id, user.tenant_id),
         ).with_for_update()
     )
     channel = result.scalar_one_or_none()
@@ -456,6 +523,7 @@ async def disable_channel(
         await conn_mgr.stop_channel(channel_id)
 
     channel.status = "disabled"
+    audit(db, user.id, user.tenant_id, "channel.disable", channel.id)
     await db.commit()
     await db.refresh(channel)
     return _channel_to_dict(channel)
@@ -465,20 +533,25 @@ async def disable_channel(
 async def delete_channel(
     channel_id: UUID,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
     """Delete a channel and its bindings, bind codes and session mappings."""
     result = await db.execute(
         select(ChannelConfig).where(
             ChannelConfig.id == channel_id,
-            ChannelConfig.tenant_id == user.tenant_id,
+            management_condition(ChannelConfig, user.id, user.tenant_id),
         ).with_for_update()
     )
     channel = result.scalar_one_or_none()
     if channel is None:
         raise HTTPException(status_code=404, detail="渠道不存在")
 
+    if await db.scalar(select(CronJob.id).where(CronJob.channel_id == channel_id).limit(1)):
+        raise HTTPException(409, "仍有定时任务使用该渠道，请先调整通知设置")
+    if await db.scalar(select(ChannelBinding.id).where(ChannelBinding.channel_id == channel_id).limit(1)):
+        raise HTTPException(409, "仍有用户绑定该渠道，请先解除绑定")
+    audit(db, user.id, user.tenant_id, "channel.delete", channel_id)
     conn_mgr = getattr(request.app.state, "channel_connection_manager", None)
     if conn_mgr:
         await conn_mgr.stop_channel(channel_id)
@@ -498,24 +571,25 @@ async def list_channel_bindings(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
-    """Admins see channel bindings; other users only see their own."""
+    """Only tenant-owned channels expose their binding list to tenant managers."""
     # Verify channel belongs to tenant
     ch_result = await db.execute(
         select(ChannelConfig).where(
             ChannelConfig.id == channel_id,
-            ChannelConfig.tenant_id == user.tenant_id,
+            channel_access(user.tenant_id, user.id) | management_condition(ChannelConfig, user.id, user.tenant_id),
         )
     )
     channel = ch_result.scalar_one_or_none()
     if channel is None:
         raise HTTPException(status_code=404, detail="渠道不存在")
 
+    manage_all = channel.tenant_owned and await is_tenant_admin(db, user.id, user.tenant_id)
     result = await db.execute(
         select(ChannelBinding)
         .where(
             ChannelBinding.tenant_id == channel.tenant_id,
             ChannelBinding.channel_id == channel.id,
-            *([] if user.role in ("admin", "superadmin") else [ChannelBinding.user_id == user.id]),
+            *([] if manage_all else [ChannelBinding.user_id == user.id]),
         )
         .order_by(ChannelBinding.created_at.desc())
     )
@@ -552,15 +626,17 @@ async def bind_with_code(
     The code is only valid within the tenant whose channel issued it.
     """
     channel = await db.scalar(select(ChannelConfig).where(
-        ChannelConfig.id == req.channel_id, ChannelConfig.tenant_id == user.tenant_id,
-    ))
+        ChannelConfig.id == req.channel_id, ChannelConfig.status == "enabled",
+        channel_access(user.tenant_id, user.id),
+    ).with_for_update(read=True))
     if channel is None:
         raise HTTPException(status_code=404, detail="渠道不存在")
     try:
         await consume_bind_code(db, req.code, user.id, user.tenant_id, req.channel_id)
+        audit(db, user.id, user.tenant_id, "channel.bind", req.channel_id)
         await db.commit()
         return {
-            "message": "绑定成功，现在可以在该渠道与 Agent 对话",
+            "message": "绑定成功。可在定时任务中选择该账号接收通知，对话仍需关联智能体的使用权限。",
             "channel_id": req.channel_id,
             "external_id": None,
         }
@@ -583,8 +659,11 @@ async def unbind(
         select(ChannelBinding).where(
             ChannelBinding.id == binding_id,
             ChannelBinding.tenant_id == user.tenant_id,
-            *([] if user.role in ("admin", "superadmin") else [ChannelBinding.user_id == user.id]),
-        )
+            (ChannelBinding.user_id == user.id) | ChannelBinding.channel_id.in_(
+                select(ChannelConfig.id).where(ChannelConfig.tenant_owned,
+                    management_condition(ChannelConfig, user.id, user.tenant_id))
+            ),
+        ).with_for_update()
     )
     binding = result.scalar_one_or_none()
     if binding is None:
@@ -592,5 +671,6 @@ async def unbind(
 
     from agent_platform.channels.binding import unbind_external
 
+    audit(db, user.id, user.tenant_id, "channel.unbind", binding.id)
     await unbind_external(db, binding.tenant_id, binding.channel_id, binding.external_id)
     await db.commit()

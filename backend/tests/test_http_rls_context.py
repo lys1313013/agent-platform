@@ -47,7 +47,7 @@ async def rls_http(engine, db_session, monkeypatch):
             "memory_versions": {
                 "memory_id": memory_id, "version": 1, "user_id": user_id,
                 "change_id": change_id, "kind": "test",
-                "snapshot": {"agent_id": None, "layer": "L1"},
+                "snapshot": {"agent_id": None, "layer": "L1", "tenant_id": str(tenant_id)},
             },
         }
         for table, row in rows.items():

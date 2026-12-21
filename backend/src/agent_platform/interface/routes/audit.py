@@ -1,4 +1,4 @@
-"""Read-only audit log API for platform superadmins."""
+"""Platform audit and a restricted tenant view of operations."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.auth.dependencies import SuperAdminUser
+from agent_platform.auth.dependencies import AdminUser, DbSession, SuperAdminUser
 from agent_platform.db.connection import get_db
 from agent_platform.db.models import AuditLog
 
@@ -76,3 +76,45 @@ async def list_audit_logs(
         ],
         total=total,
     )
+
+
+def tenant_details(action: str, details: dict | None) -> dict:
+    """Only known administrative events may expose their typed fields to tenant managers."""
+    values = details or {}
+    result = {}
+    if isinstance(values.get("status"), int):
+        result["status"] = values["status"]
+    if action.startswith("membership."):
+        for key in ("before", "after", "source"):
+            if values.get(key) in ("member", "admin", "api", "cli"):
+                result[key] = values[key]
+    if action == "tenant.limits":
+        for key in ("before", "after"):
+            limit = values.get(key)
+            if isinstance(limit, dict):
+                result[key] = {k: v for k, v in limit.items()
+                               if k in ("monthly_token_limit", "active_job_limit", "agent_api_enabled")
+                               and (v is None or isinstance(v, int))}
+    if action == "tenant.active" and isinstance(values.get("active"), bool):
+        result["active"] = values["active"]
+    if action.endswith((".suspend", ".release")) and isinstance(values.get("reason"), str):
+        result["reason"] = values["reason"][:200]
+    return result
+
+
+@router.get("/tenant", response_model=AuditLogPage)
+async def tenant_audit(
+    admin: AdminUser, db: DbSession, page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100), action: str | None = None, user_id: UUID | None = None,
+) -> AuditLogPage:
+    result = await list_audit_logs(admin, db, page=page, page_size=page_size, action=action,
+                                   user_id=user_id, tenant_id=admin.tenant_id)
+    for item in result.items:
+        # Historic rows may contain private request paths, client IPs or arbitrary fields.
+        if item.resource:
+            try:
+                UUID(item.resource)
+            except ValueError:
+                item.resource = None
+        item.details = tenant_details(item.action, item.details)
+    return result

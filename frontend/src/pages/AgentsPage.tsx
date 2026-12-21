@@ -1,3 +1,5 @@
+import { ResourceFilter, ResourceScope } from '@/components/ResourceScope';
+import { matchesScope, resourceScope } from '@/lib/resourceScope';
 import { errorMessage, isFormValidationError } from '@/lib/errors';
 import { usePageQuery, queryChoice } from '@/hooks/usePageQuery';
 import { useState, useEffect, useCallback } from 'react';
@@ -87,6 +89,7 @@ export default function AgentsPage() {
   }, []);
 
   // ---- Agent CRUD ----
+  const [scope, setScope] = useState('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAgent, setEditingAgent] = useState<Agent | null>(null);
   const [form] = Form.useForm();
@@ -98,17 +101,18 @@ export default function AgentsPage() {
         name: agent.name,
         description: agent.description || '',
         icon: agent.icon,
-        visibility: agent.visibility,
+        visibility: agent.tenant_owned ? 'public' : agent.visibility,
       });
     } else {
       setEditingAgent(null);
       form.resetFields();
-      form.setFieldsValue({ icon: 'robot', visibility: 'tenant' });
+      form.setFieldsValue({ icon: 'robot', visibility: 'private' });
     }
     setModalOpen(true);
   };
 
   const handleSave = async () => {
+    if (saving) return;
     try {
       const values = await form.validateFields();
       setSaving(true);
@@ -116,7 +120,7 @@ export default function AgentsPage() {
         name: values.name,
         description: values.description || undefined,
         icon: values.icon,
-        visibility: values.visibility,
+        ...resourceScope(values.visibility, !!editingAgent),
       };
       if (editingAgent) {
         await agentsApi.adminUpdate(editingAgent.id, payload);
@@ -149,6 +153,7 @@ export default function AgentsPage() {
   };
 
   const displayAgents = agents.filter(agent =>
+    matchesScope(agent, scope) &&
     (!search.trim() || `${agent.name} ${agent.description ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()))
     && (status === 'all' || agent.is_active === (status === 'active')),
   );
@@ -174,6 +179,7 @@ export default function AgentsPage() {
           <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()} data-ui-action="agents.open_create_modal">添加智能体</Button>
         </div>
         <div className="mb-5 flex flex-wrap items-center gap-3">
+          <ResourceFilter value={scope} onChange={setScope} />
           <Input aria-label="搜索智能体" placeholder="搜索名称或描述…" value={search} allowClear onChange={e => updateQuery({ q: e.target.value })} className="w-full sm:max-w-sm" />
           <Select aria-label="智能体状态" value={status} onChange={value => updateQuery({ status: value === 'all' ? null : value })} className="w-32" options={[{ value: 'all', label: '全部状态' }, { value: 'active', label: '启用' }, { value: 'inactive', label: '禁用' }]} />
           <Text type="secondary">{displayAgents.length} / {agents.length} 个智能体</Text>
@@ -187,7 +193,7 @@ export default function AgentsPage() {
         ) : loadError ? null : displayAgents.length === 0 ? (
           <div className="flex flex-col items-center gap-4">
             <Empty description={agents.length ? "没有匹配的智能体" : "还没有智能体"} />
-            {agents.length > 0 && <Button onClick={() => updateQuery({ q: null, status: null })}>清除筛选</Button>}
+            {agents.length > 0 && <Button onClick={() => { setScope('all'); updateQuery({ q: null, status: null }); }}>清除筛选</Button>}
             <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>
               添加智能体
             </Button>
@@ -231,7 +237,7 @@ export default function AgentsPage() {
                       <Tag className="text-xs">{agent.model_name}</Tag>
                     )}
                     <Tag color={agent.visibility === 'private' ? 'gold' : 'cyan'} className="text-xs">
-                      {agent.visibility === 'private' ? '只有我可见' : '租户内可见'}
+                      {agent.tenant_owned ? '租户公共' : agent.visibility === 'private' ? '只有我可见' : '租户内可见'}
                     </Tag>
                     {(() => {
                       const builtinCount = getBuiltinToolCount(agent);
@@ -265,6 +271,13 @@ export default function AgentsPage() {
                             icon: <EditOutlined />,
                             disabled: !agent.can_edit,
                             onClick: () => openModal(agent),
+                          },
+                          {
+                            key: 'channel',
+                            label: '接入通知渠道',
+                            icon: <CommentOutlined />,
+                            disabled: !agent.can_edit || !agent.is_active,
+                            onClick: () => navigate(`/channels?agent=${agent.id}`),
                           },
                           {
                             key: 'api',
@@ -333,7 +346,7 @@ export default function AgentsPage() {
           <Form
             form={form}
             layout="vertical"
-            initialValues={{ icon: 'robot', visibility: 'tenant' }}
+            initialValues={{ icon: 'robot', visibility: 'private' }}
           >
             <Form.Item
               name="name"
@@ -360,18 +373,7 @@ export default function AgentsPage() {
               </Select>
             </Form.Item>
 
-            <Form.Item
-              name="visibility"
-              label="可见范围"
-              tooltip="只有创建者可以调整此设置"
-            >
-              <Select
-                options={[
-                  { value: 'tenant', label: '租户内可见' },
-                  { value: 'private', label: '只有我可见' },
-                ]}
-              />
-            </Form.Item>
+            <ResourceScope editing={!!editingAgent} tenantOwned={editingAgent?.tenant_owned} />
           </Form>
           <div className="text-xs text-muted-foreground mt-2 -mb-2">
             {editingAgent

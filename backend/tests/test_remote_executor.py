@@ -381,7 +381,7 @@ async def test_shared_origin_uses_request_local_cookies_and_limits_body(monkeypa
         status, headers, body = paths[request.url.path]
         return httpx.Response(status, headers=headers, stream=httpx.ByteStream(body))
 
-    monkeypatch.setattr(module, "MetadataGuardTransport", lambda: httpx.MockTransport(upstream))
+    monkeypatch.setattr(module, "PinnedAsyncTransport", lambda: httpx.MockTransport(upstream))
     monkeypatch.setattr(module, "MAX_REMOTE_RESPONSE_BYTES", 128)
     executor = RemoteToolExecutor(manager)
     try:

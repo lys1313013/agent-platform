@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from typing import Literal
+from uuid import UUID
 
 import anthropic
 import httpx
@@ -17,6 +18,7 @@ from langfuse import Langfuse
 
 from agent_platform.browser.context import is_private_browser_run
 from agent_platform.core.credentials import decrypt_secret
+from agent_platform.core.metering import meter_complete, meter_stream
 from agent_platform.llm.request_options import (
     ExtraRequestParams,
     request_body_options,
@@ -205,6 +207,9 @@ class LLMMessage:
 class LLMProvider(ABC):
     """Abstract LLM provider."""
 
+    billing_tenant_id: UUID | None = None
+    billing_user_id: UUID | None = None
+
     @abstractmethod
     async def complete(
         self,
@@ -283,6 +288,7 @@ class OpenAIProvider(LLMProvider):
         ).hexdigest()
         return {"prompt_cache_key": digest[:32]}
 
+    @meter_complete
     async def complete(
         self,
         messages: list[LLMMessage],
@@ -366,6 +372,7 @@ class OpenAIProvider(LLMProvider):
         )
         return parsed
 
+    @meter_stream
     async def stream(
         self,
         messages: list[LLMMessage],
@@ -697,6 +704,7 @@ class AnthropicProvider(LLMProvider):
         self.langfuse_client = langfuse_client
         self.supports_vision = supports_vision
 
+    @meter_complete
     async def complete(
         self,
         messages: list[LLMMessage],
@@ -772,6 +780,7 @@ class AnthropicProvider(LLMProvider):
         )
         return parsed
 
+    @meter_stream
     async def stream(
         self,
         messages: list[LLMMessage],
@@ -1343,6 +1352,8 @@ def create_provider(
     supports_vision: bool = False,
     service_tier: str | None = None,
     extra_request_params: ExtraRequestParams | None = None,
+    tenant_id: UUID | None = None,
+    user_id: UUID | None = None,
 ) -> LLMProvider:
     """Create an LLM provider instance.
 
@@ -1353,10 +1364,15 @@ def create_provider(
     (``llm_models.is_multimodal``), not from name sniffing — it gates
     image-content flows such as ui_screenshot.
     """
+    def bind(client: LLMProvider) -> LLMProvider:
+        client.billing_tenant_id = tenant_id
+        client.billing_user_id = user_id
+        return client
+
     api_key = decrypt_secret(api_key)
     if provider == "anthropic":
         validate_request_options(provider, service_tier, None)
-        return AnthropicProvider(
+        return bind(AnthropicProvider(
             model=model,
             api_key=api_key or "",
             default_temperature=temperature,
@@ -1364,14 +1380,14 @@ def create_provider(
             langfuse_client=langfuse_client,
             supports_vision=supports_vision,
             extra_request_params=extra_request_params,
-        )
+        ))
     if provider == "openai_responses":
         from agent_platform.llm.responses import OpenAIResponsesProvider
 
         provider_class = OpenAIResponsesProvider
     else:
         provider_class = OpenAIProvider
-    return provider_class(
+    return bind(provider_class(
         model=model,
         base_url=base_url or "",
         api_key=api_key or "",
@@ -1381,4 +1397,4 @@ def create_provider(
         supports_vision=supports_vision,
         service_tier=service_tier,
         extra_request_params=extra_request_params,
-    )
+    ))

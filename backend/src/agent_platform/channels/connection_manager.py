@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent_platform.channels.adapter import ChannelAdapter
 from agent_platform.channels.registry import get_channel_spec
 from agent_platform.db.connection import get_session_factory
-from agent_platform.db.models import ChannelConfig
+from agent_platform.db.models import ChannelConfig, Tenant
 from agent_platform.tools.executor import ToolExecutor
 
 logger = structlog.get_logger()
@@ -31,6 +31,11 @@ def set_global_channel_manager(manager: ChannelConnectionManager | None) -> None
 
 def get_global_channel_manager() -> ChannelConnectionManager | None:
     return _global_channel_manager
+
+
+def _enabled_channels():
+    return (select(ChannelConfig).join(Tenant, Tenant.id == ChannelConfig.tenant_id)
+            .where(ChannelConfig.status == "enabled", Tenant.is_active))
 
 
 class ChannelConnectionManager:
@@ -53,7 +58,7 @@ class ChannelConnectionManager:
         """Load and start all enabled channels."""
         self._online = True
         result = await db.execute(
-            select(ChannelConfig).where(ChannelConfig.status == "enabled")
+            _enabled_channels()
         )
         channels = result.scalars().all()
         for channel in channels:
@@ -77,7 +82,7 @@ class ChannelConnectionManager:
             try:
                 async with self._lock:
                     async with get_session_factory()() as db:
-                        result = await db.scalars(select(ChannelConfig).where(ChannelConfig.status == "enabled"))
+                        result = await db.scalars(_enabled_channels())
                         channels = {channel.id: channel for channel in result}
                     for channel_id in self._adapters.keys() - channels.keys():
                         await self._stop_channel(channel_id)
@@ -178,7 +183,7 @@ class ChannelConnectionManager:
                 continue
             statuses.append({
                 "channel_id": str(channel_id),
-                "name": channel.name,
+                "name": channel.name if getattr(channel, "tenant_owned", False) else "个人渠道",
                 "channel_type": channel.channel_type,
                 "mode": channel.mode,
                 "transport_state": adapter.transport.state.value if adapter.transport else "unknown",

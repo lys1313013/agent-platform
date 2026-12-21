@@ -12,12 +12,20 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_platform.auth.dependencies import CurrentUser
+from agent_platform.core.execution_scope import bind_execution_scope
 from agent_platform.db.connection import get_db
 from agent_platform.db.models import Agent, Memory, MemoryChange, MemoryVersion, Session
 from agent_platform.memory import history, organization
+from agent_platform.memory.scope import same_tenant
 from agent_platform.memory.service import MemoryService, memory_scope
 
-router = APIRouter(prefix="/api/memories", tags=["memories"])
+
+async def memory_management(user: CurrentUser):
+    with bind_execution_scope(user.id, user.tenant_id):
+        yield
+
+
+router = APIRouter(prefix="/api/memories", tags=["memories"], dependencies=[Depends(memory_management)])
 
 
 # ---- Schemas ----
@@ -82,7 +90,7 @@ async def validate_memory_agent(db: AsyncSession, user, agent_id: UUID | None) -
     if agent_id is None:
         return
     agent = await db.scalar(select(Agent.id).where(
-        Agent.id == agent_id,
+        Agent.id == agent_id, Agent.is_active,
         Agent.tenant_id == user.tenant_id,
         or_(Agent.visibility == "tenant", Agent.created_by == user.id),
     ))
@@ -233,6 +241,7 @@ async def list_changes(user: CurrentUser, db: Annotated[AsyncSession, Depends(ge
                        agent_id: UUID | None = None, layer: str | None = None,
                        offset: int = Query(default=0, ge=0)) -> list[dict]:
     versions = select(MemoryVersion.change_id).where(MemoryVersion.user_id == user.id,
+        MemoryVersion.snapshot["tenant_id"].as_string() == str(user.tenant_id),
         MemoryVersion.snapshot["agent_id"].as_string() == (str(agent_id) if agent_id else None))
     if layer:
         versions = versions.where(MemoryVersion.snapshot["layer"].as_string() == layer)
@@ -240,7 +249,8 @@ async def list_changes(user: CurrentUser, db: Annotated[AsyncSession, Depends(ge
         MemoryChange.id.in_(versions)).order_by(MemoryChange.created_at.desc(), MemoryChange.id).offset(offset).limit(50))
     return [{"id": str(change.id), "kind": change.kind, "before": change.before,
              "after": change.after, "undone_by": str(change.undone_by) if change.undone_by else None,
-             "created_at": change.created_at.isoformat()} for change in changes]
+             "created_at": change.created_at.isoformat()} for change in changes
+            if same_tenant(change.before) and same_tenant(change.after)]
 
 
 @router.post("/changes/{change_id}/undo")
@@ -255,7 +265,8 @@ async def memory_versions(memory_id: UUID, user: CurrentUser,
                            db: Annotated[AsyncSession, Depends(get_db)],
                            offset: int = Query(default=0, ge=0)) -> dict:
     versions = list((await db.scalars(select(MemoryVersion).where(
-        MemoryVersion.memory_id == memory_id, MemoryVersion.user_id == user.id)
+        MemoryVersion.memory_id == memory_id, MemoryVersion.user_id == user.id,
+        MemoryVersion.snapshot["tenant_id"].as_string() == str(user.tenant_id))
         .order_by(MemoryVersion.version.desc()).offset(offset).limit(50))).all())
     memory = await MemoryService.get_memory(db, memory_id, user.id)
     if not versions and not memory:
@@ -269,7 +280,7 @@ async def memory_versions(memory_id: UUID, user: CurrentUser,
             except ValueError:
                 pass
     sessions = await db.scalars(select(Session).where(Session.id.in_(sources), Session.user_id == user.id,
-                                                       Session.source != "room")) if sources else []
+                                                       Session.source != "room", Session.tenant_id == user.tenant_id)) if sources else []
     return {"current_version": memory.version if memory else None,
             "versions": [{"version": version.version, "kind": version.kind,
                           "change_id": str(version.change_id) if version.change_id else None,
@@ -285,7 +296,8 @@ async def restore_memory_version(memory_id: UUID, version: int, req: RestoreMemo
                                  user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]) -> dict:
     # Restoring scope also requires current access to the historical agent.
     old = await db.scalar(select(MemoryVersion).where(MemoryVersion.memory_id == memory_id,
-        MemoryVersion.user_id == user.id, MemoryVersion.version == version))
+        MemoryVersion.user_id == user.id, MemoryVersion.version == version,
+        MemoryVersion.snapshot["tenant_id"].as_string() == str(user.tenant_id)))
     if old:
         await validate_memory_agent(db, user, UUID(old.snapshot["agent_id"]) if old.snapshot.get("agent_id") else None)
     change = await history.restore(db, user.id, memory_id, version, req.expected_version)

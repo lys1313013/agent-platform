@@ -7,7 +7,7 @@ import unicodedata
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_platform.db.models import Workspace
@@ -72,6 +72,12 @@ class WorkspaceService:
             slug = f"{base_slug}-{suffix}"
             suffix += 1
 
+    @staticmethod
+    async def _lock_slugs(db: AsyncSession, user_id: UUID) -> None:
+        # Slugs remain unique across the account, including archived workspaces.
+        if db.get_bind().dialect.name == "postgresql":
+            await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"workspace:{user_id}", 0))))
+
     # ---- CRUD ----
 
     @staticmethod
@@ -80,12 +86,15 @@ class WorkspaceService:
         user_id: UUID,
         limit: int = 50,
         offset: int = 0,
+        *, tenant_id: UUID, include_archive: bool = False,
     ) -> list[Workspace]:
         """List all workspaces for a user, ordered by updated_at desc."""
         stmt = (
             select(Workspace)
-            .where(Workspace.user_id == user_id)
-            .order_by(Workspace.is_default.desc(), Workspace.updated_at.desc())
+            .where(Workspace.user_id == user_id,
+                   or_(Workspace.tenant_id == tenant_id, Workspace.tenant_id.is_(None))
+                   if include_archive else Workspace.tenant_id == tenant_id)
+            .order_by(Workspace.tenant_id.is_(None), Workspace.is_default.desc(), Workspace.updated_at.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -97,12 +106,15 @@ class WorkspaceService:
         db: AsyncSession,
         workspace_id: UUID,
         user_id: UUID,
+        *, tenant_id: UUID, include_archive: bool = False,
     ) -> Workspace | None:
         """Get a single workspace by ID with ownership check."""
         result = await db.execute(
             select(Workspace).where(
                 Workspace.id == workspace_id,
                 Workspace.user_id == user_id,
+                or_(Workspace.tenant_id == tenant_id, Workspace.tenant_id.is_(None))
+                if include_archive else Workspace.tenant_id == tenant_id,
             )
         )
         return result.scalar_one_or_none()
@@ -111,11 +123,13 @@ class WorkspaceService:
     async def get_default_workspace(
         db: AsyncSession,
         user_id: UUID,
+        *, tenant_id: UUID,
     ) -> Workspace | None:
         """Get the user's default workspace."""
         result = await db.execute(
             select(Workspace).where(
                 Workspace.user_id == user_id,
+                Workspace.tenant_id == tenant_id,
                 Workspace.is_default == True,  # noqa: E712
             )
         )
@@ -125,20 +139,25 @@ class WorkspaceService:
     async def get_or_create_default(
         db: AsyncSession,
         user_id: UUID,
+        *, tenant_id: UUID,
     ) -> Workspace:
         """
         Get or create the user's default workspace.
 
         Called when a session has no workspace_id, ensuring backward compatibility.
         """
-        existing = await WorkspaceService.get_default_workspace(db, user_id)
+        existing = await WorkspaceService.get_default_workspace(db, user_id, tenant_id=tenant_id)
+        if existing:
+            return existing
+        await WorkspaceService._lock_slugs(db, user_id)
+        existing = await WorkspaceService.get_default_workspace(db, user_id, tenant_id=tenant_id)
         if existing:
             return existing
 
         workspace = Workspace(
-            user_id=user_id,
+            user_id=user_id, tenant_id=tenant_id,
             name="Default",
-            slug="default",
+            slug=await WorkspaceService._unique_slug(db, user_id, "default"),
             description="Default workspace",
             is_default=True,
         )
@@ -153,17 +172,19 @@ class WorkspaceService:
         user_id: UUID,
         name: str,
         description: str | None = None,
+        *, tenant_id: UUID,
     ) -> Workspace:
         """
         Create a new workspace.
 
         Auto-generates a URL-friendly slug from the name.
         """
+        await WorkspaceService._lock_slugs(db, user_id)
         base_slug = WorkspaceService._slugify(name)
         slug = await WorkspaceService._unique_slug(db, user_id, base_slug)
 
         workspace = Workspace(
-            user_id=user_id,
+            user_id=user_id, tenant_id=tenant_id,
             name=name,
             slug=slug,
             description=description,
@@ -180,9 +201,10 @@ class WorkspaceService:
         user_id: UUID,
         name: str | None = None,
         description: str | None = None,
+        *, tenant_id: UUID,
     ) -> Workspace | None:
         """Update workspace metadata. Returns None if not found or not owned."""
-        workspace = await WorkspaceService.get_workspace(db, workspace_id, user_id)
+        workspace = await WorkspaceService.get_workspace(db, workspace_id, user_id, tenant_id=tenant_id)
         if not workspace:
             return None
 
@@ -199,6 +221,7 @@ class WorkspaceService:
         db: AsyncSession,
         workspace_id: UUID,
         user_id: UUID,
+        *, tenant_id: UUID,
     ) -> bool:
         """
         Delete a workspace from the database.
@@ -208,7 +231,7 @@ class WorkspaceService:
 
         Returns True if deleted, False if not found or not owned.
         """
-        workspace = await WorkspaceService.get_workspace(db, workspace_id, user_id)
+        workspace = await WorkspaceService.get_workspace(db, workspace_id, user_id, tenant_id=tenant_id)
         if not workspace:
             return False
 

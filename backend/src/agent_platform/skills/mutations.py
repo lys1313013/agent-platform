@@ -113,8 +113,9 @@ async def mutate_skill(operation, arguments, user_id, session_id, storage, *,
                     if attachment.source_path is not None:
                         if not tool_executor or not workspace_id:
                             raise SkillError("workspace_unavailable", "当前会话没有可用工作区")
+                        from agent_platform.core.execution_scope import execution_tenant_id
                         workspace = (await db.execute(select(Workspace).where(Workspace.id == UUID(workspace_id),
-                                                    Workspace.user_id == uid))).scalar_one_or_none()
+                                                    Workspace.user_id == uid, Workspace.tenant_id == execution_tenant_id(uid)))).scalar_one_or_none()
                         if not workspace or workspace.slug != workspace_slug:
                             raise SkillError("permission_denied", "工作区不可访问")
                         entry["content"] = await read_workspace_file(tool_executor.sandbox_mgr, user_id, session_id,

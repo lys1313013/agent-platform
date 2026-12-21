@@ -11,12 +11,13 @@ import asyncio
 from uuid import UUID
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from agent_platform.db.connection import current_user_id, get_session_factory
-from agent_platform.db.models import GraphChunk, GraphDocument
+from agent_platform.db.connection import get_session_factory, set_db_user
+from agent_platform.db.models import GraphChunk, GraphDocument, GraphKnowledgeBase
 from agent_platform.graph_knowledge import mineru
 from agent_platform.graph_knowledge.chunking import chunk_text
+from agent_platform.graph_knowledge.extraction import authorize_graph_write
 
 logger = structlog.get_logger()
 
@@ -28,11 +29,11 @@ async def _run_ocr_job(doc_id: UUID, filename: str, data: bytes) -> None:
             doc = await db.get(GraphDocument, doc_id)
             if not doc:
                 return
-            # Background task writes as the document creator (RLS context).
-            current_user_id.set(str(doc.created_by))
-            await db.execute(
-                select(func.set_config("app.current_user_id", str(doc.created_by), True))
-            )
+            await set_db_user(db, doc.created_by)
+            kb = await db.get(GraphKnowledgeBase, doc.knowledge_base_id)
+            if kb is None:
+                return
+            await authorize_graph_write(db, kb, doc.created_by)
             try:
                 text = await mineru.parse_document(filename, data)
                 # Document may have been deleted while OCR was running.
@@ -44,6 +45,8 @@ async def _run_ocr_job(doc_id: UUID, filename: str, data: bytes) -> None:
                 if exists is None:
                     logger.info("graph_doc_ocr_aborted_doc_deleted", doc_id=str(doc_id))
                     return
+                await db.refresh(kb)
+                await authorize_graph_write(db, kb, doc.created_by)
                 chunks = chunk_text(text)
                 doc.content = text
                 for seq, chunk_content in enumerate(chunks):
@@ -74,6 +77,7 @@ async def _run_ocr_job(doc_id: UUID, filename: str, data: bytes) -> None:
             async with factory() as db:
                 doc = await db.get(GraphDocument, doc_id)
                 if doc:
+                    await set_db_user(db, doc.created_by)
                     doc.status = "failed"
                     await db.commit()
         except Exception:

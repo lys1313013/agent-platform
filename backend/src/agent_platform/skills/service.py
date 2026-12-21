@@ -15,6 +15,7 @@ from sqlalchemy import delete, event, func, literal, or_, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_platform.core.execution_scope import execution_tenant_id
 from agent_platform.db.models import Skill, SkillVersion
 from agent_platform.skills.contracts import (
     SkillError,
@@ -29,6 +30,24 @@ from agent_platform.skills.contracts import (
 from agent_platform.skills.storage import SkillStorage
 
 logger = structlog.get_logger()
+
+
+def skill_tenant(db, user_id: UUID) -> UUID | None:
+    pinned = execution_tenant_id(user_id)
+    if pinned:
+        return pinned
+    # Only the authenticated skill-management dependency sets this request-local value.
+    scope = db.info.get("skill_management") if isinstance(db, AsyncSession) else None
+    return scope[1] if scope and scope[0] == user_id else None
+
+
+def skill_filter(user_id: UUID, tenant_id: UUID | None, *, shared: bool = False):
+    own = Skill.user_id == user_id
+    if not tenant_id:
+        return own & Skill.tenant_id.is_(None)
+    visible = (own | (Skill.is_public & Skill.is_active)) if shared else own
+    return (Skill.tenant_id == tenant_id) & visible
+
 
 # Map file type to directory name
 TYPE_TO_DIR = {"script": "scripts", "reference": "references", "asset": "assets"}
@@ -95,7 +114,7 @@ class SkillService:
         """List skills for a user with optional filters."""
         stmt = (
             select(Skill)
-            .where(Skill.user_id == user_id)
+            .where(skill_filter(user_id, skill_tenant(db, user_id), shared=True))
             .order_by(Skill.updated_at.desc())
             .limit(limit)
             .offset(offset)
@@ -112,10 +131,11 @@ class SkillService:
         db: AsyncSession,
         skill_id: UUID,
         user_id: UUID,
+        *, shared: bool = False,
     ) -> Skill | None:
         """Get a single skill by ID with ownership check."""
         result = await db.execute(
-            select(Skill).where(Skill.id == skill_id, Skill.user_id == user_id)
+            select(Skill).where(Skill.id == skill_id, skill_filter(user_id, skill_tenant(db, user_id), shared=shared))
         )
         return result.scalar_one_or_none()
 
@@ -194,7 +214,7 @@ class SkillService:
     @staticmethod
     async def _same_name(db, user_id, name, exclude=None):
         # Normalize in Python so Unicode names and legacy rows have the same semantics.
-        rows = (await db.execute(select(Skill).where(Skill.user_id == user_id)
+        rows = (await db.execute(select(Skill).where(skill_filter(user_id, skill_tenant(db, user_id)))
                                 .execution_options(populate_existing=True))).scalars().all()
         return next((s for s in rows if s.id != exclude and normalize_name(s.name) == normalize_name(name)), None)
 
@@ -225,7 +245,7 @@ class SkillService:
                 return old
             raise SkillError("name_conflict", "同名技能已存在，请先读取后修改，或使用其他名称另存", skill_id=str(old.id))
         source = {**(source or {"type": "manual"}), "at": datetime.now(UTC).isoformat()}
-        skill = Skill(user_id=user_id, **proposed, version=1,
+        skill = Skill(user_id=user_id, tenant_id=skill_tenant(db, user_id), **proposed, version=1,
                       provenance={"created": source, "modified": source},
                       verification={"status": "unverified"}, is_active=True, is_public=False,
                       search_vec=SkillService._tokenize(name, description, content))
@@ -250,12 +270,14 @@ class SkillService:
         source: dict | None = None, change_summary: str = "",
     ) -> Skill | None:
         await SkillService.lock_user(db, user_id)
-        skill = (await db.execute(select(Skill).where(Skill.id == skill_id, Skill.user_id == user_id)
+        skill = (await db.execute(select(Skill).where(Skill.id == skill_id, skill_filter(user_id, skill_tenant(db, user_id)))
                                  .execution_options(populate_existing=True))).scalar_one_or_none()
         if not skill:
             return None
         if expected_version is not None and skill.version != expected_version:
             raise SkillError("version_conflict", "技能已被修改，请重新读取后再提交", current_version=skill.version)
+        if skill.is_suspended and is_public:
+            raise SkillError("sharing_suspended", "技能共享已由租户管理员暂停")
         before = SkillService.snapshot(skill)
         values = {"name": name, "description": description, "content": content, "tags": tags,
                   "category": category, "trigger_condition": trigger_condition,
@@ -473,10 +495,12 @@ class SkillService:
         category: str | None = None,
         top_k: int = 5,
         threshold: float = 0.1,
+        tenant_id: UUID | None = None, shared: bool = True,
     ) -> list[tuple[Skill, float]]:
         """
         Search skills using pg_trgm similarity on jieba-tokenized search_vec.
         """
+        tenant_id = tenant_id or skill_tenant(db, user_id)
         stripped_query = query.strip()
         is_wildcard = not stripped_query or stripped_query in ("*", "%")
 
@@ -484,7 +508,7 @@ class SkillService:
             stmt = (
                 select(Skill, literal(1.0).label("score"))
                 .where(
-                    Skill.user_id == user_id,
+                    skill_filter(user_id, tenant_id, shared=shared),
                     Skill.is_active == True,  # noqa: E712
                 )
                 .order_by(Skill.updated_at.desc())
@@ -514,7 +538,7 @@ class SkillService:
         stmt = (
             select(Skill, sim_score)
             .where(
-                Skill.user_id == user_id,
+                skill_filter(user_id, tenant_id, shared=shared),
                 Skill.is_active == True,  # noqa: E712
                 or_(match, direct_match),
             )
@@ -537,6 +561,7 @@ class SkillService:
         top_k: int = 3,
         bound_skills: list | None = None,
         bound_skill_ids: tuple[UUID, ...] | None = None,
+        tenant_id: UUID | None = None,
     ) -> list[Skill]:
         """Get relevant skills to inject into the system prompt.
 
@@ -547,15 +572,17 @@ class SkillService:
         relevant skill, which keeps both an existing binding and a freshly
         created skill reachable in the same prompt.
         """
+        tenant_id = tenant_id or skill_tenant(db, user_id)
+        # Third-party instructions require an explicit binding, never implicit injection.
         results = await SkillService.search_skills(
-            db, user_id, user_message, top_k=top_k
+            db, user_id, user_message, top_k=top_k, tenant_id=tenant_id, shared=False
         )
         relevant = [skill for skill, _score in results]
         bound_ids = list(dict.fromkeys(bound_skill_ids if bound_skill_ids is not None else (s.id for s in bound_skills or [])))
         bound: list[Skill] = []
         if bound_ids:
             rows = (await db.execute(select(Skill).where(Skill.id.in_(bound_ids),
-                    Skill.user_id == user_id, Skill.is_active == True))).scalars().all()  # noqa: E712
+                    skill_filter(user_id, tenant_id, shared=True), Skill.is_active == True))).scalars().all()  # noqa: E712
             by_id = {s.id: s for s in rows}
             bound = [by_id[i] for i in bound_ids if i in by_id]
         bound_set = {s.id for s in bound}

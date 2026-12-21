@@ -27,8 +27,8 @@ import {
   Select,
   Table,
 } from 'antd';
-import { cronJobsApi, agentsApi, channelsApi, modelsApi } from '@/lib/api';
-import type { CronJob, Agent, Channel, CronJobRun, ModelMeta } from '@/lib/types';
+import { cronJobsApi, agentsApi, channelsApi, channelBindingsApi, modelsApi } from '@/lib/api';
+import type { CronJob, Agent, ChannelOption, ChannelBinding, CronJobRun, ModelMeta } from '@/lib/types';
 import { useAuthStore } from '@/stores/authStore';
 import { Navigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
@@ -60,9 +60,8 @@ const toBeijingLocalInput = (iso: string): string => {
 };
 
 export default function CronJobsPage() {
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
-  return isAdmin ? <CronJobsPageContent /> : <Navigate to="/" replace />;
+  const canUse = useAuthStore((s) => s.permissions.includes('resources.own'));
+  return canUse ? <CronJobsPageContent /> : <Navigate to="/" replace />;
 }
 
 function CronJobsPageContent() {
@@ -73,7 +72,9 @@ function CronJobsPageContent() {
   const [jobs, setJobs] = useState<CronJob[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [models, setModels] = useState<ModelMeta[]>([]);
-  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channels, setChannels] = useState<ChannelOption[]>([]);
+  const [bindings, setBindings] = useState<ChannelBinding[]>([]);
+  const [recipientsLoading, setRecipientsLoading] = useState(true);
   const [loading, setLoading] = useState(true);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -83,6 +84,22 @@ function CronJobsPageContent() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [form] = Form.useForm();
+  const selectedAgent = Form.useWatch('agent_id', form);
+  const selectedChannel = Form.useWatch('channel_id', form);
+  const recipients = bindings.filter(b => b.channel_id === selectedChannel);
+  useEffect(() => {
+    let current = true;
+    setRecipientsLoading(true);
+    Promise.all([channelsApi.available(true, selectedAgent), channelBindingsApi.list()])
+      .then(([options, mine]) => {
+        if (!current) return;
+        setChannels(options.sort((a, b) => Number(b.matches_agent) - Number(a.matches_agent)));
+        setBindings(mine);
+      })
+      .catch(() => { if (current) message.error('通知渠道加载失败'); })
+      .finally(() => { if (current) setRecipientsLoading(false); });
+    return () => { current = false; };
+  }, [selectedAgent, message]);
 
   const [runsOpen, setRunsOpen] = useState(false);
   const [runsJob, setRunsJob] = useState<CronJob | null>(null);
@@ -94,16 +111,8 @@ function CronJobsPageContent() {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [result, agentList, channelList, modelList] = await Promise.all([
-        cronJobsApi.list(),
-        agentsApi.adminList(),
-        channelsApi.list(),
-        modelsApi.list(),
-      ]);
+      const result = await cronJobsApi.list();
       setJobs(result.items);
-      setAgents(agentList);
-      setChannels(channelList);
-      setModels(modelList);
     } catch (err) {
       message.error(errorMessage(err, '加载数据失败'));
     } finally {
@@ -112,6 +121,8 @@ function CronJobsPageContent() {
   }, [message]);
 
   useEffect(() => {
+    agentsApi.list().then(setAgents).catch(() => setAgents([]));
+    modelsApi.list().then(setModels).catch(() => setModels([]));
     fetchData();
   }, [fetchData]);
 
@@ -130,6 +141,7 @@ function CronJobsPageContent() {
           ? JSON.stringify(job.task_config, null, 2)
           : '',
         channel_id: job.channel_id || undefined,
+        channel_binding_id: job.channel_binding_id || undefined,
         is_active: job.is_active,
       });
     } else {
@@ -165,6 +177,7 @@ function CronJobsPageContent() {
         message: values.message || null,
         task_config: taskConfig,
         channel_id: values.channel_id || null,
+        channel_binding_id: values.channel_id ? values.channel_binding_id ?? recipients[0]?.id : null,
         is_active: values.is_active,
       };
 
@@ -593,17 +606,31 @@ function CronJobsPageContent() {
           >
             <Select
               placeholder="不推送（可选）"
+              loading={recipientsLoading}
+              onChange={id => {
+                const accounts = bindings.filter(b => b.channel_id === id);
+                form.setFieldValue('channel_binding_id', accounts.length === 1 ? accounts[0].id : undefined);
+              }}
               allowClear
               showSearch
               optionFilterProp="label"
-              notFoundContent={channels.length === 0 ? '暂无渠道，请先在渠道管理中创建' : '无匹配结果'}
+              notFoundContent={channels.length === 0 ? '暂无可用渠道，请先在渠道管理中绑定本人账号' : '无匹配结果'}
               options={channels.map((c) => ({
                 value: c.id,
-                label: `${c.name} (${c.channel_type})`,
+                label: `${c.name} (${c.channel_type})${c.matches_agent ? " · 当前智能体" : ""}`,
                 disabled: c.status !== 'enabled',
               }))}
             />
           </Form.Item>
+
+          {selectedChannel && (
+            <Form.Item name="channel_binding_id" label="接收账号"
+              rules={[{ validator: (_, id) => (id ? recipients.some(b => b.id === id) : recipients.length === 1)
+                ? Promise.resolve() : Promise.reject(new Error('请选择有效的接收账号')) }]}>
+              <Select loading={recipientsLoading} placeholder={recipients.length === 1 ? recipients[0].external_id : '选择本人绑定的账号'}
+                options={recipients.map(b => ({ value: b.id, label: b.external_id }))} />
+            </Form.Item>
+          )}
 
           <Form.Item
             name="task_config_json"

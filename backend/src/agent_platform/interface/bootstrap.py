@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 
 from agent_platform.artifacts.webpage import ARTIFACT_HANDLERS
+from agent_platform.channels.access import notification_binding
 from agent_platform.channels.cron_notify import (
     CRON_RESPOND_TOOL_NAME,
     NOTIFY_CHANNEL_TOOL_NAME,
@@ -17,11 +18,11 @@ from agent_platform.channels.cron_notify import (
     handle_notify_channel,
 )
 from agent_platform.channels.file_send import SEND_FILE_TOOL_NAME, handle_send_file
-from agent_platform.core.credentials import decrypt_secret
+from agent_platform.core.execution_scope import ExecutionAccessError
 from agent_platform.cron_jobs.executor import execute_cron_job
 from agent_platform.cron_jobs.handlers import CRON_JOB_HANDLERS
 from agent_platform.cron_jobs.scheduler import Scheduler
-from agent_platform.db.models import ChannelBinding, ChannelConfig, MCPServer
+from agent_platform.db.models import Agent, CronJob, MCPServer, RemoteTool, Tenant
 from agent_platform.delegation import DELEGATION_HANDLERS
 from agent_platform.graph_knowledge.handlers import GRAPH_HANDLERS
 from agent_platform.interaction import INTERACTION_HANDLERS
@@ -69,26 +70,24 @@ def create_tool_executor(sandbox_mgr) -> ToolExecutor:
     return executor
 
 
-async def connect_mcp_servers(manager: MCPManager, factory) -> None:
+async def connect_mcp_servers(manager: MCPManager, factory, *, reconcile: bool = False) -> None:
     """An unreachable integration may degrade startup; cancellation may not."""
     try:
         async with factory() as db:
-            result = await db.execute(select(MCPServer).where(MCPServer.is_active))
+            result = await db.execute(select(MCPServer).join(Tenant, Tenant.id == MCPServer.tenant_id)
+                                      .where(MCPServer.is_active, Tenant.is_active))
             servers = result.scalars().all()
+        if reconcile:
+            for removed in manager.configured_ids() - {server.id for server in servers}:
+                await manager.remove_server(removed)
+
         async def connect_one(server) -> None:
-            config = {
-                "name": server.name,
-                "tenant_id": server.tenant_id,
-                "transport_type": server.transport_type,
-                "url": server.url,
-                "headers": {
-                    key: decrypt_secret(str(value)) or ""
-                    for key, value in (server.headers or {}).items()
-                },
-                "tool_prefix": server.tool_prefix,
-                "timeout": server.timeout,
-            }
+            from agent_platform.tools.mcp.config import server_config
+
             try:
+                config = server_config(server)
+                if reconcile and manager.matches_config(server.id, config):
+                    return
                 await asyncio.wait_for(manager.add_server(server.id, config), timeout=15)
             except asyncio.CancelledError:
                 # Some MCP/anyio timeouts surface as cancellation of the child
@@ -109,6 +108,39 @@ async def connect_mcp_servers(manager: MCPManager, factory) -> None:
         logger.warning("mcp_manager_init_failed", error=str(error))
 
 
+async def reconcile_integrations(factory, mcp: MCPManager | None, remote) -> None:
+    """Converge replicas after credential changes, membership loss and tenant changes."""
+    from agent_platform.tools.remote.manager import RemoteToolConfig
+
+    async with factory() as db:
+        rows = await db.scalars(select(RemoteTool).join(Tenant, Tenant.id == RemoteTool.tenant_id)
+                                .where(RemoteTool.is_active, Tenant.is_active))
+        desired = {row.name: row for row in rows}
+    for name, _ in remote.list_all_tools():
+        if name not in desired:
+            await remote.remove_tool(name)
+    for name, row in desired.items():
+        try:
+            config = RemoteToolConfig.from_db(row)
+        except ValueError:
+            await remote.remove_tool(name)
+            logger.warning("remote_tool_credentials_unavailable", tool_id=str(row.id))
+            continue
+        if remote.get_config(name) != config:
+            await remote.update_tool(config)
+    if mcp is not None:
+        await connect_mcp_servers(mcp, factory, reconcile=True)
+
+
+async def watch_integrations(factory, mcp: MCPManager | None, remote) -> None:
+    while True:
+        await asyncio.sleep(10)
+        try:
+            await reconcile_integrations(factory, mcp, remote)
+        except Exception:
+            logger.exception("integration_reconciliation_failed")
+
+
 async def push_cron_result_to_channel(app: FastAPI, db, job, text: str) -> bool:
     manager = getattr(app.state, "channel_connection_manager", None)
     if manager is None:
@@ -118,20 +150,25 @@ async def push_cron_result_to_channel(app: FastAPI, db, job, text: str) -> bool:
     if adapter is None:
         logger.warning("cron_job_channel_not_connected", job_id=str(job.id), channel_id=str(job.channel_id))
         return False
-    channel = (await db.execute(select(ChannelConfig).where(
-        ChannelConfig.id == job.channel_id,
-        ChannelConfig.tenant_id == job.tenant_id,
-        ChannelConfig.status == "enabled",
-    ))).scalar_one_or_none()
-    if channel is None:
+    from agent_platform.auth.permissions import visible_filter
+
+    # One-shot and manual jobs may be inactive. Reject revoked or changed recipients
+    # and schedules without reinterpreting the original run against a new job.
+    current = await db.scalar(select(CronJob.id).join(Agent, Agent.id == CronJob.agent_id).where(
+        CronJob.id == job.id, CronJob.tenant_id == job.tenant_id, CronJob.user_id == job.user_id,
+        CronJob.agent_id == job.agent_id, CronJob.is_suspended.is_(False),
+        CronJob.schedule_version == job.schedule_version, CronJob.channel_id == job.channel_id,
+        CronJob.channel_binding_id == job.channel_binding_id,
+        Agent.is_active, visible_filter(Agent, job.user_id, job.tenant_id),
+    ).with_for_update(read=True, of=[CronJob, Agent]))
+    if not current:
         return False
-    binding = (await db.execute(select(ChannelBinding).where(
-        ChannelBinding.tenant_id == channel.tenant_id,
-        ChannelBinding.channel_id == channel.id,
-        ChannelBinding.user_id == job.user_id,
-    ))).scalars().first()
-    if binding is None:
-        logger.warning("cron_job_channel_no_binding", job_id=str(job.id), user_id=str(job.user_id), channel_id=str(job.channel_id))
+    try:
+        binding = await notification_binding(
+            db, job.tenant_id, job.user_id, job.channel_id, job.channel_binding_id, lock=True,
+        )
+    except ExecutionAccessError:
+        logger.warning("cron_job_channel_no_binding", job_id=str(job.id))
         return False
     message_id = await adapter.send_to_user(binding.external_id, f"**⏰ {job.name}**\n\n{text}")
     if message_id:

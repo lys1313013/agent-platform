@@ -1,6 +1,6 @@
 """Tests for GET /api/analytics/* endpoints.
 
-These routes use partial-column selects (e.g. ``select(TokenUsageDaily.model,
+These routes use partial-column selects (e.g. ``select(TenantUsageDaily.model,
 func.sum(...))``). If such a select omits a column the handler later reads, the
 row would lack the field and the endpoint would break. These tests seed rows and
 assert the exact fields the handlers read are present in the response.
@@ -15,7 +15,14 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.db.models import Agent, Message, Session, TokenUsageDaily, User
+from agent_platform.db.models import (
+    DEFAULT_TENANT_ID,
+    Agent,
+    Message,
+    Session,
+    TenantUsageDaily,
+    User,
+)
 from agent_platform.interface.api import app
 
 TEST_USER_ID = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
@@ -50,12 +57,12 @@ async def test_trend_returns_tokens_and_sessions(auth_client: AsyncClient, db_se
     """trend returns prompt/completion/total tokens and a session count per day."""
     today = date.today()
     db_session.add(
-        TokenUsageDaily(
-            user_id=TEST_USER_ID, date=today, model="test-model",
+        TenantUsageDaily(
+            tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, date=today, model="test-model",
             prompt_tokens=10, completion_tokens=20, total_tokens=30, request_count=2,
         )
     )
-    db_session.add(Session(user_id=TEST_USER_ID, title="trend-session"))
+    db_session.add(Session(tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, title="trend-session"))
     await db_session.flush()
 
     resp = await auth_client.get(f"/api/analytics/trend?start={today}&end={today}")
@@ -75,12 +82,12 @@ async def test_distribution_by_model_returns_token_fields(auth_client: AsyncClie
     """distribution?by=model returns per-model token sums the handler reads."""
     today = date.today()
     db_session.add_all([
-        TokenUsageDaily(
-            user_id=TEST_USER_ID, date=today, model="model-a",
+        TenantUsageDaily(
+            tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, date=today, model="model-a",
             prompt_tokens=1, completion_tokens=2, total_tokens=3, request_count=1,
         ),
-        TokenUsageDaily(
-            user_id=TEST_USER_ID, date=today, model="model-b",
+        TenantUsageDaily(
+            tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, date=today, model="model-b",
             prompt_tokens=4, completion_tokens=5, total_tokens=9, request_count=2,
         ),
     ])
@@ -104,9 +111,9 @@ async def test_distribution_by_agent_returns_sessions(auth_client: AsyncClient, 
     agent_b = Agent(id=uuid.uuid4(), name="agent-b", is_active=True, created_by=TEST_USER_ID)
     db_session.add_all([agent_a, agent_b])
     db_session.add_all([
-        Session(user_id=TEST_USER_ID, agent_id=agent_a.id, title="s1"),
-        Session(user_id=TEST_USER_ID, agent_id=agent_a.id, title="s2"),
-        Session(user_id=TEST_USER_ID, agent_id=agent_b.id, title="s3"),
+        Session(tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, agent_id=agent_a.id, title="s1"),
+        Session(tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, agent_id=agent_a.id, title="s2"),
+        Session(tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, agent_id=agent_b.id, title="s3"),
     ])
     await db_session.flush()
 
@@ -124,12 +131,12 @@ async def test_summary_counts(auth_client: AsyncClient, db_session: AsyncSession
     """summary counts sessions/messages/tokens/requests for the user."""
     today = date.today()
     db_session.add(
-        TokenUsageDaily(
-            user_id=TEST_USER_ID, date=today, model="test-model",
+        TenantUsageDaily(
+            tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, date=today, model="test-model",
             prompt_tokens=5, completion_tokens=5, total_tokens=10, request_count=1,
         )
     )
-    db_session.add(Session(user_id=TEST_USER_ID, title="summary-session"))
+    db_session.add(Session(tenant_id=DEFAULT_TENANT_ID, user_id=TEST_USER_ID, title="summary-session"))
     await db_session.flush()
     session_id = (await db_session.execute(
         select(Session.id).where(Session.user_id == TEST_USER_ID)

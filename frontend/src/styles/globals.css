@@ -148,6 +148,16 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+
+  /* Ant Design measures popup coordinates synchronously. Even a very short
+     transition on inset properties can pin the popup to its offscreen start. */
+  .ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-tooltip, .ant-picker-dropdown {
+    transition-property: opacity, transform !important;
+  }
+}
+
+.ant-popconfirm {
+  max-width: min(360px, calc(100vw - 24px));
 }
 
 /* Scrollbar styling */

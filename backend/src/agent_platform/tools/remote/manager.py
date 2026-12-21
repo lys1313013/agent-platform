@@ -9,7 +9,8 @@ import structlog
 from sqlalchemy import select
 
 from agent_platform.core.credentials import decrypt_fields
-from agent_platform.db.models import RemoteTool
+from agent_platform.core.execution_scope import execution_user_id
+from agent_platform.db.models import RemoteTool, Tenant
 from agent_platform.tools.registry import Tool, ToolRegistry
 
 logger = structlog.get_logger()
@@ -35,12 +36,18 @@ class RemoteToolConfig:
     timeout: int
     is_active: bool
     tenant_id: UUID | None = None
+    created_by: UUID | None = None
+    visibility: str = "tenant"
+    tenant_owned: bool = False
 
     @classmethod
     def from_db(cls, tool: RemoteTool) -> RemoteToolConfig:
         return cls(
             id=tool.id,
             tenant_id=tool.tenant_id,
+            created_by=tool.created_by,
+            visibility=tool.visibility,
+            tenant_owned=tool.tenant_owned,
             name=tool.name,
             label=tool.label,
             description=tool.description,
@@ -70,7 +77,8 @@ class RemoteToolManager:
         try:
             async with session_factory() as db:
                 result = await db.execute(
-                    select(RemoteTool).where(RemoteTool.is_active)
+                    select(RemoteTool).join(Tenant, Tenant.id == RemoteTool.tenant_id)
+                    .where(RemoteTool.is_active, Tenant.is_active)
                 )
                 tools = result.scalars().all()
 
@@ -106,7 +114,7 @@ class RemoteToolManager:
             description=config.description,
             parameters=config.parameters_schema,
             requires_sandbox=False,
-            permission_level="read",
+            permission_level="read" if config.method in {"GET", "HEAD", "OPTIONS"} else "dangerous",
             timeout=config.timeout,
         )
         self._registry.register(tool)
@@ -125,22 +133,23 @@ class RemoteToolManager:
     def is_remote_tool(self, name: str) -> bool:
         return name in self._tools
 
-    def is_visible(self, name: str, tenant_id: UUID | None) -> bool:
+    def is_visible(self, name: str, tenant_id: UUID | None, user_id: UUID | None = None) -> bool:
         """A tenant only sees its own tools; unowned legacy rows stay hidden."""
         config = self._tools.get(name)
-        if config is None:
+        if config is None or not config.is_active or tenant_id is None or config.tenant_id != tenant_id:
             return False
-        if tenant_id is None:
-            return config.tenant_id is None
-        return config.tenant_id == tenant_id
+        actor = user_id or execution_user_id(tenant_id)
+        return config.visibility == "tenant" or (
+            not config.tenant_owned and actor is not None and config.created_by == actor
+        )
 
     def get_config(self, name: str) -> RemoteToolConfig | None:
         return self._tools.get(name)
 
-    def list_for_tenant(self, tenant_id: UUID | None) -> list[tuple[str, RemoteToolConfig]]:
+    def list_for_tenant(self, tenant_id: UUID | None, user_id: UUID | None = None) -> list[tuple[str, RemoteToolConfig]]:
         return [
             (name, config) for name, config in self._tools.items()
-            if self.is_visible(name, tenant_id)
+            if self.is_visible(name, tenant_id, user_id)
         ]
 
     def list_all_tools(self) -> list[tuple[str, RemoteToolConfig]]:

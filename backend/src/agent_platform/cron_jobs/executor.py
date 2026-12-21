@@ -1,6 +1,7 @@
 """Execute scheduled agents in the tenant captured by the job."""
 
-from agent_platform.core.execution_scope import bind_execution_scope
+from agent_platform.channels.access import notification_binding
+from agent_platform.core.execution_scope import ExecutionAccessError, bind_execution_scope
 from agent_platform.cron_jobs.service import validate_job_model
 
 
@@ -95,6 +96,16 @@ async def execute_cron_job(job, db, run_id, *, tool_executor, push_to_channel):
         await _finalize("failed", error="任务关联的智能体不存在、已停用或无权访问")
         return
 
+    if job.is_suspended:
+        await _finalize("failed", error="任务已被租户管理员暂停")
+        return
+    if job.channel_id:
+        try:
+            await notification_binding(db, job.tenant_id, job.user_id, job.channel_id, job.channel_binding_id)
+        except ExecutionAccessError as exc:
+            await _finalize("failed", error=str(exc))
+            return
+
     if job.model_id is not None:
         try:
             await validate_job_model(db, job.tenant_id, job.model_id)
@@ -138,8 +149,11 @@ async def execute_cron_job(job, db, run_id, *, tool_executor, push_to_channel):
             ),
             build_cron_execution_prompt(has_notify_channel=bool(job.channel_id)),
         )
+        from agent_platform.workspaces.service import WorkspaceService
+        workspace = await WorkspaceService.get_or_create_default(db, job.user_id, tenant_id=job.tenant_id)
         loop = await build_agent_loop(
             tool_executor, system_prompt, db, user_id=job.user_id,
+            workspace_id=workspace.id, workspace_slug=workspace.slug,
             agent_model_id=job.model_id or agent.model_id,
             agent_temperature=agent.temperature,
             agent_max_iterations=agent.max_iterations,
@@ -154,8 +168,8 @@ async def execute_cron_job(job, db, run_id, *, tool_executor, push_to_channel):
 
         # Create a session for this execution
         new_session = ChatSession(
-            user_id=job.user_id,
-            agent_id=job.agent_id,
+            tenant_id=job.tenant_id, user_id=job.user_id,
+            agent_id=job.agent_id, workspace_id=workspace.id,
             title=job.name,
             source="cron",
             model_id=job.model_id,

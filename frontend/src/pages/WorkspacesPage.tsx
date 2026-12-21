@@ -41,7 +41,7 @@ export default function WorkspacesPage() {
   const [currentPath, setCurrentPath] = useState('');
   const [entries, setEntries] = useState<WorkspaceFileEntry[]>([]);
   const [source, setSource] = useState<'sandbox' | 'storage'>('storage');
-  const [loadingWs, setLoadingWs] = useState(false);
+  const [loadingWs, setLoadingWs] = useState(true);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
@@ -55,7 +55,7 @@ export default function WorkspacesPage() {
   const fetchWorkspaces = useCallback(async () => {
     setLoadingWs(true);
     try {
-      const list = await workspacesApi.list();
+      const list = await workspacesApi.list(true);
       setWorkspaces(list);
       setSelectedId((prev) => {
         if (prev && list.some((w) => w.id === prev)) return prev;
@@ -228,7 +228,7 @@ export default function WorkspacesPage() {
               onClick={() => handleDownload(record)}
             />
           )}
-          <Popconfirm
+          {selectedWorkspace?.tenant_id !== null && <Popconfirm
             title={`删除${record.is_dir ? '文件夹' : '文件'} "${record.path}"？`}
             okText="删除"
             cancelText="取消"
@@ -236,7 +236,7 @@ export default function WorkspacesPage() {
             onConfirm={() => handleDeleteFile(record)}
           >
             <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
+          </Popconfirm>}
         </span>
       ),
     },
@@ -291,14 +291,15 @@ export default function WorkspacesPage() {
                     <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-medium text-foreground">{ws.name}</span>
-                      {ws.is_default && <Tag variant="filled" color="blue" className="!m-0 text-[10px]">默认</Tag>}
+                      {ws.tenant_id === null && <Tag>历史只读</Tag>}
+                      {ws.tenant_id !== null && ws.is_default && <Tag variant="filled" color="blue" className="!m-0 text-[10px]">默认</Tag>}
                     </div>
                     <div className="text-xs text-muted-foreground">
                       {ws.file_count} 个文件 · {formatBytes(ws.total_size_bytes)}
                     </div>
                     </div>
                   </div>
-                  {!ws.is_default && (
+                  {ws.tenant_id !== null && !ws.is_default && (
                     <Popconfirm
                       title={`删除工作区 "${ws.name}" 及其全部文件？`}
                       okText="删除"
@@ -350,7 +351,7 @@ export default function WorkspacesPage() {
                     ) : (
                       <Tag>存储快照</Tag>
                     )}
-                    <Upload
+                    {selectedWorkspace.tenant_id === null ? <Tag>历史文件仅供下载</Tag> : <Upload
                       showUploadList={false}
                       customRequest={async ({ file, onSuccess, onError }) => {
                         setUploading(true);
@@ -376,7 +377,7 @@ export default function WorkspacesPage() {
                       <Button size="small" icon={<UploadOutlined />} loading={uploading}>
                         上传
                       </Button>
-                    </Upload>
+                    </Upload>}
                     <Button
                       size="small"
                       icon={<ReloadOutlined />}

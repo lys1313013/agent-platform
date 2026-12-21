@@ -9,7 +9,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,11 +138,18 @@ async def create_session(
     """Create a new conversation session, auto-bound to user's default workspace."""
     from agent_platform.workspaces.service import WorkspaceService
 
-    default_ws = await WorkspaceService.get_or_create_default(db=db, user_id=user.id)
+    if req.agent_id:
+        from agent_platform.core.chat import load_agent
+
+        if not await load_agent(db, req.agent_id, user, tenant_id=user.tenant_id):
+            raise HTTPException(404, "智能体不存在或无权使用")
+    if req.workspace_id and not await WorkspaceService.get_workspace(db, req.workspace_id, user.id, tenant_id=user.tenant_id):
+        raise HTTPException(404, "工作区不存在或无权访问")
+    default_ws = await WorkspaceService.get_or_create_default(db=db, user_id=user.id, tenant_id=user.tenant_id)
     workspace_id = req.workspace_id or default_ws.id
 
     session = Session(
-        user_id=user.id,
+        tenant_id=user.tenant_id, user_id=user.id,
         agent_id=req.agent_id,
         workspace_id=workspace_id,
         title=req.title or "New Chat",
@@ -175,6 +182,45 @@ async def list_sessions(
         query = query.order_by(Session.is_pinned.desc())
     query = query.order_by(Session.updated_at.desc(), Session.id.desc())
     return list((await db.scalars(query.offset(offset).limit(limit))).all())
+
+
+def _archived_conversations(user_id: UUID):
+    return select(Session).where(
+        Session.user_id == user_id, Session.source == "chat", Session.browser_private.is_(False),
+        Session.tenant_id.is_(None), Session.agent_id.is_(None),
+    )
+
+
+@router.get("/archive")
+async def archive_list(
+    user: ExecutionUser, db: Annotated[AsyncSession, Depends(get_db)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 20, offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[dict]:
+    query = _archived_conversations(user.id).order_by(Session.updated_at.desc(), Session.id.desc())
+    return [{"id": row.id, "title": row.title, "updated_at": row.updated_at}
+            for row in await db.scalars(query.offset(offset).limit(limit))]
+
+
+@router.get("/archive/{session_id}")
+async def export_archive(
+    session_id: UUID, user: ExecutionUser, db: Annotated[AsyncSession, Depends(get_db)],
+) -> JSONResponse:
+    """Personal transcript only. Never mint file links or replay a tool or command."""
+    session = await db.scalar(_archived_conversations(user.id).where(Session.id == session_id))
+    if not session:
+        raise HTTPException(404, "未找到历史会话")
+    rows = await db.execute(select(Message.role, Message.content, Message.created_at).where(
+        Message.session_id == session.id, Message.user_id == user.id,
+        Message.role.in_(("user", "assistant")), Message.content.is_not(None),
+    ).order_by(*Message.chronological_order()))
+    return JSONResponse(
+        {"title": session.title, "messages": [
+            {"role": row.role, "content": row.content, "created_at": row.created_at.isoformat()}
+            for row in rows
+        ]},
+        headers={"Content-Disposition": f'attachment; filename="chat-{session_id}.json"',
+                 "Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/{session_id}", response_model=SessionDetailOut)

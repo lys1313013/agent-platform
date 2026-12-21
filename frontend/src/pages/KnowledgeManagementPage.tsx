@@ -1,3 +1,5 @@
+import { ResourceFilter, ResourceScope } from '@/components/ResourceScope';
+import { matchesScope, resourceScope } from '@/lib/resourceScope';
 import { errorMessage, isFormValidationError } from '@/lib/errors';
 import { useState, useEffect, useCallback } from 'react';
 import {
@@ -6,9 +8,6 @@ import {
   EditOutlined,
   DeleteOutlined,
   ApiOutlined,
-  CheckCircleOutlined,
-  CloseCircleOutlined,
-  SaveOutlined,
   SearchOutlined,
   LoadingOutlined,
 } from '@ant-design/icons';
@@ -33,8 +32,8 @@ import {
   Divider,
   Select,
 } from 'antd';
-import { knowledgeApi, ragflowSettingsApi } from '@/lib/api';
-import type { KnowledgeBase, RagflowSettings, RetrievalRecord } from '@/lib/api';
+import { knowledgeApi } from '@/lib/api';
+import type { KnowledgeBase, RetrievalRecord } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { Navigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
@@ -43,27 +42,21 @@ const { Text } = Typography;
 const { TextArea } = Input;
 
 export default function KnowledgeManagementPage() {
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
-  return isAdmin ? <KnowledgeManagementPageContent /> : <Navigate to="/" replace />;
+  const canUse = useAuthStore((s) => s.permissions.includes('resources.own'));
+  return canUse ? <KnowledgeManagementPageContent /> : <Navigate to="/" replace />;
 }
 
 function KnowledgeManagementPageContent() {
   const { message } = App.useApp();
-  const isSuperAdmin = useAuthStore((s) => s.role) === 'superadmin';
 
   // ---- List state ----
-  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
+  const [scope, setScope] = useState('all');
+  const [allBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
   const [loading, setLoading] = useState(true);
-
-  // ---- RAGFlow settings ----
-  const [settings, setSettings] = useState<RagflowSettings>({ base_url: '', has_api_key: false });
-  const [settingsLoading, setSettingsLoading] = useState(true);
-  const [settingsForm] = Form.useForm();
-  const [settingsSaving, setSettingsSaving] = useState(false);
 
   // ---- Edit/Create modal ----
   const [modalOpen, setModalOpen] = useState(false);
+  const knowledgeBases = allBases.filter(kb => matchesScope(kb, scope));
   const [editingKb, setEditingKb] = useState<KnowledgeBase | null>(null);
   const [form] = Form.useForm();
 
@@ -88,51 +81,16 @@ function KnowledgeManagementPageContent() {
     }
   }, [message]);
 
-  const fetchSettings = useCallback(async () => {
-    setSettingsLoading(true);
-    try {
-      const ragSettings = await ragflowSettingsApi.get();
-      setSettings(ragSettings);
-      settingsForm.setFieldsValue({
-        base_url: ragSettings.base_url,
-        api_key: '',
-      });
-    } catch (err) {
-      message.error(`加载数据失败：${errorMessage(err)}`);
-    } finally {
-      setSettingsLoading(false);
-    }
-  }, [message, settingsForm]);
-
-  useEffect(() => {
-    void fetchData();
-    if (isSuperAdmin) void fetchSettings();
-    else setSettingsLoading(false);
-  }, [fetchData, fetchSettings, isSuperAdmin]);
-
-  // ---- Save RAGFlow settings ----
-  const handleSaveSettings = async () => {
-    if (!isSuperAdmin) return;
-    try {
-      const values = await settingsForm.validateFields();
-      setSettingsSaving(true);
-      const payload: { base_url?: string; api_key?: string } = {};
-      if (values.base_url !== undefined) payload.base_url = values.base_url;
-      if (values.api_key) payload.api_key = values.api_key;
-      const updated = await ragflowSettingsApi.update(payload);
-      setSettings(updated);
-      settingsForm.setFieldsValue({ api_key: '' });
-      message.success('RAGFlow 配置已保存');
-    } catch (err) {
-      if (isFormValidationError(err)) return;
-      message.error(errorMessage(err, '保存失败'));
-    } finally {
-      setSettingsSaving(false);
-    }
-  };
+  useEffect(() => { void fetchData(); }, [fetchData]);
 
   // ---- Modal open/close ----
+  const [datasets, setDatasets] = useState<string[]>([]);
+  const [datasetsLoading, setDatasetsLoading] = useState(false);
   const openModal = (kb?: KnowledgeBase) => {
+    setDatasetsLoading(true);
+    knowledgeApi.availableDatasets().then(setDatasets)
+      .catch(() => { setDatasets([]); message.error('加载数据集授权失败'); })
+      .finally(() => setDatasetsLoading(false));
     if (kb) {
       setEditingKb(kb);
       form.setFieldsValue({
@@ -140,12 +98,12 @@ function KnowledgeManagementPageContent() {
         dataset_id: kb.dataset_id,
         description: kb.description || '',
         is_active: kb.is_active,
-        visibility: kb.visibility,
+        visibility: kb.tenant_owned ? 'public' : kb.visibility,
       });
     } else {
       setEditingKb(null);
       form.resetFields();
-      form.setFieldsValue({ is_active: true, visibility: 'tenant' });
+      form.setFieldsValue({ is_active: true, visibility: 'private' });
     }
     setModalOpen(true);
   };
@@ -159,7 +117,7 @@ function KnowledgeManagementPageContent() {
         dataset_id: values.dataset_id,
         description: values.description || undefined,
         is_active: values.is_active,
-        visibility: values.visibility,
+        ...resourceScope(values.visibility, !!editingKb),
       };
 
       if (editingKb) {
@@ -251,60 +209,8 @@ function KnowledgeManagementPageContent() {
           </Button>
         </div>
 
-        {/* RAGFlow Global Settings — shared by every tenant */}
-        {isSuperAdmin && (
-        <Card
-          title={
-            <div className="flex items-center gap-2">
-              <ApiOutlined />
-              <span>RAGFlow 全局配置</span>
-              {settings.has_api_key ? (
-                <Tag color="success" icon={<CheckCircleOutlined />}>已配置</Tag>
-              ) : (
-                <Tag color="warning" icon={<CloseCircleOutlined />}>未配置 API Key</Tag>
-              )}
-            </div>
-          }
-          className="mb-6"
-        >
-          {settingsLoading ? (
-            <div className="py-8 flex items-center justify-center">
-              <Spin size="large" />
-            </div>
-          ) : (
-            <Form form={settingsForm} layout="vertical" className="max-w-2xl">
-              <Form.Item
-                name="base_url"
-                label="服务地址 (Base URL)"
-                tooltip="RAGFlow 服务的访问地址，例如 http://localhost:9380"
-              >
-                <Input placeholder="http://localhost:9380" />
-              </Form.Item>
-
-              <Form.Item
-                name="api_key"
-                label={`API 密钥 ${settings.has_api_key ? '(留空保持不变)' : ''}`}
-                tooltip="RAGFlow 的 API Key，用于认证访问"
-              >
-                <Input.Password
-                  placeholder={settings.has_api_key ? '输入新密钥以更新（留空保持不变）' : '输入 RAGFlow API Key'}
-                />
-              </Form.Item>
-
-              <Button
-                type="primary"
-                icon={<SaveOutlined />}
-                onClick={handleSaveSettings}
-                loading={settingsSaving}
-              >
-                保存配置
-              </Button>
-            </Form>
-          )}
-        </Card>
-        )}
-
         {/* Knowledge Base List */}
+        <div className="mb-4"><ResourceFilter value={scope} onChange={setScope} /></div>
         {loading ? (
           <div className="py-16 flex items-center justify-center">
             <Spin size="large" />
@@ -334,7 +240,7 @@ function KnowledgeManagementPageContent() {
                       {kb.is_active ? '已启用' : '已禁用'}
                     </Tag>
                     <Tag color={kb.visibility === 'private' ? 'gold' : 'cyan'}>
-                      {kb.visibility === 'private' ? '只有我可见' : '租户内可见'}
+                      {kb.tenant_owned ? '租户公共' : kb.visibility === 'private' ? '只有我可见' : '租户内可见'}
                     </Tag>
                   </div>
                 }
@@ -376,7 +282,7 @@ function KnowledgeManagementPageContent() {
                   <div className="flex items-center gap-2">
                     <Text type="secondary" className="w-20 shrink-0">Dataset ID</Text>
                     <Text className="font-mono text-xs truncate" code>
-                      {kb.dataset_id}
+                      {kb.dataset_id || '共享数据集'}
                     </Text>
                   </div>
 
@@ -404,7 +310,7 @@ function KnowledgeManagementPageContent() {
           <Form
             form={form}
             layout="vertical"
-            initialValues={{ is_active: true, visibility: 'tenant' }}
+            initialValues={{ is_active: true, visibility: 'private' }}
             className="mt-4"
           >
             <Form.Item
@@ -421,7 +327,9 @@ function KnowledgeManagementPageContent() {
               rules={[{ required: true, message: '请输入 RAGFlow 数据集 ID' }]}
               tooltip="RAGFlow 中的数据集标识符"
             >
-              <Input placeholder="例如：dataset-abc123" />
+              <Select loading={datasetsLoading} placeholder="选择授权给我的数据集"
+                notFoundContent="暂无可用数据集，请联系超级管理员授权"
+                options={[...(editingKb ? [editingKb.dataset_id] : []), ...datasets].map(id => ({ label: id, value: id }))} />
             </Form.Item>
 
             <Form.Item
@@ -439,18 +347,7 @@ function KnowledgeManagementPageContent() {
               <Switch />
             </Form.Item>
 
-            <Form.Item
-              name="visibility"
-              label="可见范围"
-              tooltip="只有创建者可以调整此设置"
-            >
-              <Select
-                options={[
-                  { value: 'tenant', label: '租户内可见' },
-                  { value: 'private', label: '只有我可见' },
-                ]}
-              />
-            </Form.Item>
+            <ResourceScope editing={!!editingKb} tenantOwned={editingKb?.tenant_owned} />
           </Form>
         </Modal>
 

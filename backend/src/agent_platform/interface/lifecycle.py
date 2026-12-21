@@ -30,6 +30,7 @@ from agent_platform.interface.bootstrap import (
     connect_mcp_servers,
     create_scheduler,
     create_tool_executor,
+    watch_integrations,
 )
 from agent_platform.memory.daily import run_daily_consolidation
 from agent_platform.observation import init_langfuse, shutdown_langfuse
@@ -220,6 +221,16 @@ async def lifespan(app: FastAPI):
         remote_executor = RemoteToolExecutor(remote)
         executor.remote_executor = remote_executor
         own(infrastructure, "remote_tools", remote_executor.aclose)
+        watcher = asyncio.create_task(
+            watch_integrations(factory, mcp if consumers_enabled else None, remote),
+            name="integration-reconciliation",
+        )
+
+        async def stop_watcher() -> None:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
+        own(ingress, "integration-reconciliation", stop_watcher)
         for name, resource in (
             ("sandbox_mgr", sandbox), ("tool_executor", executor),
             ("mcp_manager", mcp), ("remote_manager", remote),

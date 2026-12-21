@@ -1,3 +1,5 @@
+import { ResourceFilter, ResourceScope } from '@/components/ResourceScope';
+import { matchesScope, resourceScope } from '@/lib/resourceScope';
 import { errorMessage, isFormValidationError } from '@/lib/errors';
 import { useState, useEffect, useCallback } from 'react';
 import {
@@ -25,7 +27,6 @@ import {
   Switch,
   Empty,
   Tooltip,
-  Select,
 } from 'antd';
 import { graphKnowledgeApi } from '@/lib/api';
 import type { GraphKnowledgeBase } from '@/lib/api';
@@ -37,19 +38,20 @@ const { Text } = Typography;
 const { TextArea } = Input;
 
 export default function KnowledgeGraphPage() {
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
-  return isAdmin ? <KnowledgeGraphPageContent /> : <Navigate to="/" replace />;
+  const canUse = useAuthStore((s) => s.permissions.includes('resources.own'));
+  return canUse ? <KnowledgeGraphPageContent /> : <Navigate to="/" replace />;
 }
 
 function KnowledgeGraphPageContent() {
   const { message } = App.useApp();
   const navigate = useNavigate();
 
-  const [knowledgeBases, setKnowledgeBases] = useState<GraphKnowledgeBase[]>([]);
+  const [scope, setScope] = useState('all');
+  const [allBases, setKnowledgeBases] = useState<GraphKnowledgeBase[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const knowledgeBases = allBases.filter(kb => matchesScope(kb, scope));
   const [editingKb, setEditingKb] = useState<GraphKnowledgeBase | null>(null);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
@@ -74,17 +76,18 @@ function KnowledgeGraphPageContent() {
         name: kb.name,
         description: kb.description || '',
         is_active: kb.is_active,
-        visibility: kb.visibility,
+        visibility: kb.tenant_owned ? 'public' : kb.visibility,
       });
     } else {
       setEditingKb(null);
       form.resetFields();
-      form.setFieldsValue({ is_active: true, visibility: 'tenant' });
+      form.setFieldsValue({ is_active: true, visibility: 'private' });
     }
     setModalOpen(true);
   };
 
   const handleSave = async () => {
+    if (saving) return;
     try {
       const values = await form.validateFields();
       setSaving(true);
@@ -92,7 +95,7 @@ function KnowledgeGraphPageContent() {
         name: values.name,
         description: values.description || undefined,
         is_active: values.is_active,
-        visibility: values.visibility,
+        ...resourceScope(values.visibility, !!editingKb),
       };
       if (editingKb) {
         await graphKnowledgeApi.update(editingKb.id, payload);
@@ -140,6 +143,7 @@ function KnowledgeGraphPageContent() {
           </Button>
         </div>
 
+        <div className="mb-4"><ResourceFilter value={scope} onChange={setScope} /></div>
         {loading ? (
           <div className="py-16 flex items-center justify-center">
             <Spin size="large" />
@@ -167,7 +171,7 @@ function KnowledgeGraphPageContent() {
                       {kb.is_active ? '已启用' : '已禁用'}
                     </Tag>
                     <Tag color={kb.visibility === 'private' ? 'gold' : 'cyan'}>
-                      {kb.visibility === 'private' ? '只有我可见' : '租户内可见'}
+                      {kb.tenant_owned ? '租户公共' : kb.visibility === 'private' ? '只有我可见' : '租户内可见'}
                     </Tag>
                   </div>
                 }
@@ -248,7 +252,7 @@ function KnowledgeGraphPageContent() {
           <Form
             form={form}
             layout="vertical"
-            initialValues={{ is_active: true, visibility: 'tenant' }}
+            initialValues={{ is_active: true, visibility: 'private' }}
             className="mt-4"
           >
             <Form.Item
@@ -267,18 +271,7 @@ function KnowledgeGraphPageContent() {
               <Switch />
             </Form.Item>
 
-            <Form.Item
-              name="visibility"
-              label="可见范围"
-              tooltip="只有创建者可以调整此设置"
-            >
-              <Select
-                options={[
-                  { value: 'tenant', label: '租户内可见' },
-                  { value: 'private', label: '只有我可见' },
-                ]}
-              />
-            </Form.Item>
+            <ResourceScope editing={!!editingKb} tenantOwned={editingKb?.tenant_owned} />
           </Form>
         </Modal>
       </div>

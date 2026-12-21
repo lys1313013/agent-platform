@@ -9,6 +9,10 @@ export interface McpTool {
 }
 
 export interface McpServer {
+  visibility?: 'private' | 'tenant';
+  tenant_owned?: boolean;
+  can_edit?: boolean;
+  configured_prefix?: string;
   id: string;
   name: string;
   transport_type: 'sse' | 'streamable-http';
@@ -33,6 +37,8 @@ export const mcpApi = {
   },
 
   create(data: {
+    visibility?: 'private' | 'tenant';
+    tenant_owned?: boolean;
     name: string;
     transport_type: 'sse' | 'streamable-http';
     url: string;
@@ -48,6 +54,7 @@ export const mcpApi = {
   },
 
   update(id: string, data: {
+    visibility?: 'private' | 'tenant';
     name?: string;
     transport_type?: 'sse' | 'streamable-http';
     url?: string;

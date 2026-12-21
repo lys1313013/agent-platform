@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,9 +19,12 @@ async def get_execution_user(
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
     db: Annotated[AsyncSession, Depends(get_db)],
     expected_user_id: Annotated[UUID | None, Header(alias="X-Expected-User-ID")] = None,
+    request: Request = None,
 ) -> User:
     """Validate JWT and active user, then bind the request's database identity."""
     user = await authenticate_access_token(credentials.credentials, db)
+    if request is not None:
+        request.state.actor_id = user.id
     if expected_user_id is not None and user.id != expected_user_id:
         raise HTTPException(status_code=409, detail="登录账号已切换，请刷新页面后重试")
     return user
@@ -73,6 +76,7 @@ async def get_current_user(
     user: Annotated[User, Depends(get_execution_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     expected_tenant_id: Annotated[UUID | None, Header(alias="X-Expected-Tenant-ID")] = None,
+    request: Request = None,
 ) -> User:
     """Management/new-object entry points additionally require the selected tenant."""
     from agent_platform.core.execution_scope import ExecutionAccessError, require_execution_user
@@ -86,23 +90,24 @@ async def get_current_user(
     # The membership query refreshes User. A concurrent tenant switch must
     # not return a different tenant from the one we just authorized.
     require_expected_tenant(user, selected_tenant)
+    if request is not None:
+        request.state.authorized_tenant = selected_tenant
     return user
 
 
 async def require_admin(
     user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ) -> User:
-    """Require the current user to be an admin."""
-    if user.role not in {"admin", "superadmin"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required",
-        )
+    """Tenant administration always requires an explicit active grant."""
+    from agent_platform.auth.permissions import require_tenant_admin
+
+    await require_tenant_admin(db, user.id, user.tenant_id)
     return user
 
 
 async def require_superadmin(
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_execution_user)],
 ) -> User:
     """Require the current user to be a platform super administrator."""
     if user.role != "superadmin":

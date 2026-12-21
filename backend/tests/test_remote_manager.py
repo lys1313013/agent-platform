@@ -154,7 +154,7 @@ class TestRemoteToolManager:
         assert tool.parameters == config.parameters_schema
         assert tool.timeout == 60
         assert tool.requires_sandbox is False
-        assert tool.permission_level == "read"
+        assert tool.permission_level == "dangerous"  # POST
 
 
 class TestRemoteToolConfigFromDb:
@@ -238,7 +238,7 @@ async def test_inactive_create_and_admin_test_never_publish(monkeypatch):
         assert manager.list_all_tools() == [] and registry.get(config.name) is None
         return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
 
-    monkeypatch.setattr(module, "MetadataGuardTransport", lambda: httpx.MockTransport(upstream))
+    monkeypatch.setattr(module, "PinnedAsyncTransport", lambda: httpx.MockTransport(upstream))
     executor = module.RemoteToolExecutor(manager)
     try:
         assert await executor.call_config(config, {}) == "ok"

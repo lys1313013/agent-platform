@@ -5,22 +5,20 @@ import os
 import threading
 import time
 from pathlib import Path
-from uuid import UUID
 
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, text
+from sqlalchemy import text
 
 from agent_platform.auth import auth_router
-from agent_platform.auth.jwt_handler import decode_token
 from agent_platform.cloud_browser.profile_routes import router as cloud_browser_profiles_router
 from agent_platform.cloud_browser.routes import router as cloud_browser_router
 from agent_platform.cloud_browser.viewer import router as cloud_browser_viewer_router
 from agent_platform.core.config import settings
 from agent_platform.db.connection import get_engine, get_session_factory, set_db_user
-from agent_platform.db.models import AuditLog, User
+from agent_platform.db.models import AuditLog
 
 # Importing the commands package registers all built-in slash commands.
 from agent_platform.interface import commands as _commands  # noqa: F401
@@ -61,6 +59,7 @@ from agent_platform.interface.routes import (
     web_tools_router,
     webpages_router,
 )
+from agent_platform.interface.routes.governance import router as governance_router
 from agent_platform.interface.routes.rooms import router as rooms_router
 from agent_platform.workspaces.routes import router as workspaces_router
 
@@ -91,28 +90,18 @@ def create_app() -> FastAPI:
         """Record every mutating admin request without storing credentials."""
         response = await call_next(request)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/admin/"):
-            header = request.headers.get("authorization", "")
-            user_id = None
-            if header.lower().startswith("bearer "):
-                try:
-                    payload = decode_token(header[7:])
-                    if payload.type == "access":
-                        user_id = UUID(payload.sub)
-                except Exception:
-                    user_id = None
+            user_id = getattr(request.state, "actor_id", None)
             if user_id is not None:
                 try:
                     async with asyncio.timeout(2):
                         async with get_session_factory()() as db:
                             await set_db_user(db, user_id)
-                            tenant_id = await db.scalar(
-                                select(User.tenant_id).where(User.id == user_id)
-                            )
+                            tenant_id = getattr(request.state, "authorized_tenant", None)
                             db.add(AuditLog(
                                 user_id=user_id,
                                 tenant_id=tenant_id,
                                 action=request.method.lower(),
-                                resource=request.url.path,
+                                resource=getattr(request.scope.get("route"), "path", None),
                                 details={
                                     "status": response.status_code,
                                     "client": request.client.host if request.client else None,
@@ -129,6 +118,7 @@ def create_app() -> FastAPI:
     app.include_router(sessions_router)
     app.include_router(analytics_router)
     app.include_router(audit_router)
+    app.include_router(governance_router)
     from agent_platform.browser.routes import router as browser_router
     app.include_router(browser_router)
     app.include_router(cloud_browser_router)

@@ -54,7 +54,7 @@ async def env(monkeypatch):
                     Agent(id=aid, name="A", created_by=uid, tenant_id=a),
                     Agent(id=bid, name="B", created_by=uid, tenant_id=b),
                     Session(id=sid, user_id=uid, agent_id=aid),
-                    MCPServer(id=server, tenant_id=a, name="A", transport_type="sse", url="https://invalid.test")])
+                    MCPServer(visibility="tenant", tenant_owned=True, id=server, tenant_id=a, name="A", transport_type="sse", url="https://invalid.test")])
         await db.commit()
     monkeypatch.setattr(chat_runs, "get_session_factory", lambda: factory)
     monkeypatch.setattr("agent_platform.db.connection.get_session_factory", lambda: factory)
@@ -110,7 +110,8 @@ async def test_run_replay_rechecks_object_access_and_finalizes_after_revocation(
 
 
 async def test_mcp_dispatch_rechecks_tenant_even_with_forged_allowlist(env):
-    manager = NS(server_for_tool=lambda name, tenant: env.server, is_mcp_tool=lambda n: n == "a_read",
+    manager = NS(matches_config=lambda sid, cfg: sid == env.server and cfg["tenant_id"] == env.a,
+                 server_for_tool=lambda name, tenant: env.server, is_mcp_tool=lambda n: n == "a_read",
                  call_tool=AsyncMock(return_value="ok"),
                  iter_tools=lambda tenant: [(env.server, "a_read", MCPToolInfo(name="read", description="A"))])
     executor = ToolExecutor(ToolRegistry(), None, mcp_manager=manager)
@@ -310,7 +311,7 @@ async def test_same_mcp_name_in_two_tenants_selects_each_server(env, monkeypatch
     request = NS(app=NS(state=NS(tool_executor=executor, mcp_manager=manager)))
     async with env.factory() as db:
         server_a = await db.get(MCPServer, env.server)
-        server_b = MCPServer(id=uuid4(), tenant_id=env.b, name="B", transport_type="sse",
+        server_b = MCPServer(visibility="tenant", tenant_owned=True, id=uuid4(), tenant_id=env.b, name="B", transport_type="sse",
                              url="https://unused.invalid")
         db.add(server_b)
         await db.commit()
@@ -322,7 +323,7 @@ async def test_same_mcp_name_in_two_tenants_selects_each_server(env, monkeypatch
             _, tools = _get_live_tools(manager, server)
             assert [(t["name"], t["description"]) for t in tools] == [("lookup", server.name)]
             async with env.factory() as catalog_db:
-                listed = await list_tools(request, NS(tenant_id=tenant), catalog_db)
+                listed = await list_tools(request, NS(id=env.uid, tenant_id=tenant), catalog_db)
             assert [(t["name"], t["description"]) for t in listed] == [("lookup", server.name)]
             agent = NS(id=uuid4(), tenant_id=tenant, enabled_tools=["lookup"],
                        mcp_server_ids=[str(server.id)], knowledge_bases=[], graph_knowledge_bases=[],

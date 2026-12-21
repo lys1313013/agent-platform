@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 
 from agent_platform.db.models import LLMModel, SystemConfig
 from agent_platform.llm import LLMMessage, LLMProvider, create_provider
+from agent_platform.llm.catalog import available_model_filter
 
 logger = structlog.get_logger()
 
@@ -92,20 +93,34 @@ def _fallback_title(message: str, max_len: int = 20) -> str:
     return text[:max_len] or "新对话"
 
 
+async def tenant_title_model(db: AsyncSession, tenant_id: UUID) -> UUID | None:
+    """An explicit tenant choice supersedes the previous global, tenant-checked value."""
+    key = f"{KEY_MODEL_ID}.{tenant_id}"
+    override = await db.get(SystemConfig, key)
+    if override is not None:
+        model_id = UUID(override.value) if override.value else None
+    else:
+        model_id = (await load_auto_title_config(db)).model_id
+    if model_id is None:
+        return None
+    return await db.scalar(select(LLMModel.id).where(
+        LLMModel.id == model_id, available_model_filter(tenant_id),
+    ))
+
+
 async def resolve_utility_model(db: AsyncSession, tenant_id: UUID) -> LLMModel | None:
     """Cheap model for background work (titles, summaries).
 
     Prefers the configured auto-title model, then the tenant default.
     """
-    config = await load_auto_title_config(db)
-    if config.model_id:
+    model_id = await tenant_title_model(db, tenant_id)
+    if model_id:
         model = await db.scalar(
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
             .where(
-                LLMModel.id == config.model_id,
-                LLMModel.is_active,
-                LLMModel.tenant_id == tenant_id,
+                LLMModel.id == model_id,
+                available_model_filter(tenant_id),
             )
         )
         if model:
@@ -115,17 +130,17 @@ async def resolve_utility_model(db: AsyncSession, tenant_id: UUID) -> LLMModel |
         .options(selectinload(LLMModel.provider))
         .where(
             LLMModel.is_default,
-            LLMModel.is_active,
-            LLMModel.tenant_id == tenant_id,
+            available_model_filter(tenant_id),
         )
         .limit(1)
     )
 
 
-def provider_for_model(model: LLMModel) -> LLMProvider | None:
+def provider_for_model(model: LLMModel, user_id: UUID | None = None) -> LLMProvider | None:
     if not model.provider:
         return None
     return create_provider(
+        tenant_id=model.tenant_id, user_id=user_id,
         provider=model.provider.provider_type,
         model=model.model_name,
         base_url=model.provider.base_url,
@@ -135,12 +150,12 @@ def provider_for_model(model: LLMModel) -> LLMProvider | None:
     )
 
 
-async def resolve_utility_provider(db: AsyncSession, tenant_id: UUID) -> LLMProvider | None:
+async def resolve_utility_provider(db: AsyncSession, tenant_id: UUID, user_id: UUID | None = None) -> LLMProvider | None:
     model = await resolve_utility_model(db, tenant_id)
-    return provider_for_model(model) if model else None
+    return provider_for_model(model, user_id) if model else None
 
 
-async def generate_session_title(message: str, tenant_id: UUID) -> str:
+async def generate_session_title(message: str, tenant_id: UUID, user_id: UUID | None = None) -> str:
     """Generate a session title from the first user message.
 
     Never returns None — on any failure it falls back to a truncated prefix
@@ -157,7 +172,7 @@ async def generate_session_title(message: str, tenant_id: UUID) -> str:
         logger.exception("auto_title skipped: failed to load model config")
         return _fallback_title(message)
 
-    provider = provider_for_model(model) if model else None
+    provider = provider_for_model(model, user_id) if model else None
     if provider is None:
         logger.warning("auto_title skipped: no usable LLM model")
         return _fallback_title(message)

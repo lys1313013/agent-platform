@@ -35,8 +35,7 @@ const runStatusTag = (status: string) => {
 export default function CronJobRunsPage() {
   const { message } = App.useApp();
   const navigate = useNavigate();
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
+  const canUse = useAuthStore((s) => s.permissions.includes('resources.own'));
 
   const [jobs, setJobs] = useState<CronJob[]>([]);
   const [runs, setRuns] = useState<CronJobRun[]>([]);
@@ -53,7 +52,7 @@ export default function CronJobRunsPage() {
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
 
   const fetchRuns = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!canUse) return;
     setLoading(true);
     try {
       const result = await cronJobsApi.runsAll({
@@ -69,19 +68,19 @@ export default function CronJobRunsPage() {
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, jobId, status, page, message]);
+  }, [canUse, jobId, status, page, message]);
 
   useEffect(() => {
     fetchRuns();
   }, [fetchRuns]);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!canUse) return;
     cronJobsApi
       .list({ limit: 200 })
       .then((res) => setJobs(res.items))
       .catch(() => {});
-  }, [isAdmin]);
+  }, [canUse]);
 
   const openSession = async (sessionId: string) => {
     const generation = getAuthGeneration();
@@ -118,7 +117,7 @@ export default function CronJobRunsPage() {
     </Button>
   );
 
-  if (!isAdmin) {
+  if (!canUse) {
     return <Navigate to="/" replace />;
   }
 

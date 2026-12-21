@@ -28,9 +28,10 @@ export default function SkillDetailPage() {
     setLoading(true); setError(''); setSkill(null);
     (async () => {
       try {
-        const [latest, history] = await Promise.all([skillsApi.get(skillId), skillsApi.listVersions(skillId)]);
+        const latest = await skillsApi.get(skillId);
+        const history = latest.can_edit ? await skillsApi.listVersions(skillId) : [];
         let selected = latest;
-        if (versionParam && Number(versionParam) !== latest.version) {
+        if (latest.can_edit && versionParam && Number(versionParam) !== latest.version) {
           const version = Number(versionParam);
           if (!Number.isSafeInteger(version) || version < 1) throw new Error('版本不存在');
           const old = await skillsApi.getVersion(skillId, version);
@@ -67,15 +68,16 @@ export default function SkillDetailPage() {
   const modified = skill?.provenance?.modified;
   return (
     <main className="mx-auto max-w-5xl p-6 space-y-4">
-      <Link to={role === 'user' ? '/portal/skills' : '/skills'}>返回{role === 'user' ? '我的技能' : '技能库'}</Link>
+      <Link to="/skills">返回技能库</Link>
       {loading ? <Spin aria-label="加载技能" /> : error ? <Alert type="error" showIcon title="技能不可访问" description={error} /> : skill && current && <>
         <Card>
           <Space wrap><Title level={3} style={{ margin: 0 }}>{skill.name}</Title><Tag>v{skill.version}</Tag>
             <Tag color={skill.is_active ? 'blue' : undefined}>{skill.is_active ? '已启用' : '已停用'}</Tag>
-            <Tag>{verificationLabels[skill.verification?.status ?? 'unverified'] ?? '未验证'}</Tag>
-            <Tag>{skill.is_public ? '已公开' : '仅本人可见'}</Tag>
+            {current.can_edit && <Tag>{verificationLabels[skill.verification?.status ?? 'unverified'] ?? '未验证'}</Tag>}
+            <Tag>{skill.is_public ? '租户共享' : '仅本人可见'}</Tag>
           </Space>
           <Paragraph className="mt-3">{skill.description}</Paragraph>
+          {current.can_edit && <>
           <Space wrap>
             <Select aria-label="技能版本" value={skill.version} onChange={v => setParams(v === current.version ? {} : { version: String(v) })}
               options={[{ value: current.version, label: `v${current.version}（当前）` }, ...versions.map(v => ({ value: v.version, label: `v${v.version}（历史）` }))]} />
@@ -86,12 +88,13 @@ export default function SkillDetailPage() {
           {modified?.summary && <Paragraph>修改说明：{modified.summary}</Paragraph>}
           {modified?.at && <Text type="secondary">更新时间：{new Date(modified.at).toLocaleString('zh-CN')}</Text>}
           {skill.verification?.note && <Paragraph>{skill.verification.note}</Paragraph>}
+          </>}
           <Paragraph>触发条件：{skill.trigger_condition || '未填写'}</Paragraph>
         </Card>
         <Card title="技能说明"><article className="prose dark:prose-invert max-w-none"><ReactMarkdown remarkPlugins={[remarkGfm]}>{skill.content || ''}</ReactMarkdown></article></Card>
         <Card title={`附件（${skill.files.length}）`}>
           {skill.files.length ? skill.files.map(f => <Paragraph key={f.path}><code>{f.path}</code> · {f.size} 字节 {f.description}</Paragraph>) : <Text type="secondary">无附件</Text>}
-          <Paragraph type="secondary">下载此版本可查看完整附件；历史版本不会随新版本修改。</Paragraph>
+          {current.can_edit && <Paragraph type="secondary">下载此版本可查看完整附件。</Paragraph>}
         </Card>
       </>}
     </main>

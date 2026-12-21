@@ -23,7 +23,7 @@ export interface PortalOutletContext { navigation: ReactNode }
  * 不挂载宠物挂件与页内自动化（VirtualCursor / uiActions runner）。
  */
 export default function PortalLayout() {
-  const { logout, username, tenantName } = useAuthStore();
+  const { logout, username, tenantName, permissions } = useAuthStore();
   const { message } = App.useApp();
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -40,8 +40,9 @@ export default function PortalLayout() {
     settingsApi.listTenants().then(setTenantOptions).catch(() => {});
   }, []);
 
+  const canUse = permissions.includes('resources.own');
   const userMenuItems: MenuProps['items'] = [
-    { key: 'channels', label: '渠道管理', onClick: () => navigate('/channels') },
+    ...(canUse ? [{ key: 'workbench', label: '个人工作台', onClick: () => navigate('/agents') }, { key: 'channels', label: '渠道管理', onClick: () => navigate('/channels') }] : []),
     {
       key: 'appearance',
       icon: <BgColorsOutlined />,

@@ -103,6 +103,7 @@ async def handle_create_cron_job(arguments: dict, user_id: str, session_id: str,
             run_at=parsed_run_at,
             task_config=task_config,
             channel_id=channel_id,
+            channel_binding_id=UUID(arguments["channel_binding_id"]) if arguments.get("channel_binding_id") else None,
             request_id=UUID(arguments["request_id"]) if arguments.get("request_id") else None,
             allow_duplicate=bool(arguments.get("allow_duplicate", False)),
         )

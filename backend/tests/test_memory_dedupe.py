@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent_platform.db.models import Memory
 from agent_platform.memory.service import MemoryService
 
+pytestmark = pytest.mark.usefixtures("memory_tenant_scope")
+
 
 async def _count(db: AsyncSession, user_id, layer: str) -> int:
     result = await db.execute(

@@ -12,7 +12,7 @@ import structlog
 
 from agent_platform.tools.remote.manager import RemoteToolConfig, RemoteToolManager
 from agent_platform.tools.remote.template import render_body, render_url
-from agent_platform.tools.web.ssrf import MetadataGuardTransport
+from agent_platform.tools.web.ssrf import PinnedAsyncTransport
 
 logger = structlog.get_logger()
 
@@ -74,7 +74,7 @@ class RemoteToolExecutor:
 
     def __init__(self, manager: RemoteToolManager) -> None:
         self._manager = manager
-        self._pool = MetadataGuardTransport()
+        self._pool = PinnedAsyncTransport()
 
     async def aclose(self) -> None:
         await self._pool.aclose()
@@ -103,6 +103,11 @@ class RemoteToolExecutor:
         tool_name = config.name
         # 1. URL template rendering
         url, remaining_args = render_url(config.url_template, arguments)
+
+        original = httpx.URL(config.url_template)
+        rendered = httpx.URL(url)
+        if (original.scheme, original.host, original.port) != (rendered.scheme, rendered.host, rendered.port):
+            raise RemoteToolError("工具参数不能改变请求的目标服务")
 
         # 2. Build query params
         query_params = self._build_query_params(config, remaining_args)
@@ -134,8 +139,8 @@ class RemoteToolExecutor:
             raise RemoteToolError(
                 f"Remote tool '{tool_name}' timed out after {config.timeout}s"
             )
-        except httpx.RequestError as e:
-            raise RemoteToolError(f"Remote tool '{tool_name}' request failed: {e}")
+        except (httpx.RequestError, ValueError) as e:
+            raise RemoteToolError(f"Remote tool '{tool_name}' request failed ({type(e).__name__})") from e
 
         # 6. Check response status
         if response.status_code >= 400:

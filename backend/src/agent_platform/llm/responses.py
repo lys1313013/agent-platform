@@ -13,6 +13,7 @@ import openai
 from openai.types.responses import Response, ResponseFunctionToolCall
 
 from agent_platform.browser.context import is_private_browser_run
+from agent_platform.core.metering import meter_complete, meter_stream
 from agent_platform.llm.client import (
     LLMChunk,
     LLMIncompleteResponseError,
@@ -46,6 +47,7 @@ class OpenAIResponsesProvider(OpenAIProvider):
 
     provider_type = "openai_responses"
 
+    @meter_complete
     async def complete(
         self,
         messages: list[LLMMessage],
@@ -70,6 +72,7 @@ class OpenAIResponsesProvider(OpenAIProvider):
                 tool_calls.append(ToolCall(call.call_id, call.name, arguments))
             return LLMResponse(content, tool_calls, metrics.stop_reason, _usage(response))
 
+    @meter_stream
     async def stream(
         self,
         messages: list[LLMMessage],

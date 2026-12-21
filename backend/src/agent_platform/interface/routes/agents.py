@@ -13,6 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload, with_loader_criteria
 
 from agent_platform.auth.dependencies import CurrentUser
+from agent_platform.auth.permissions import (
+    can_manage,
+    check_creation,
+    is_tenant_admin,
+    require_management,
+    require_operational,
+    visible_filter,
+)
 from agent_platform.db.connection import get_db
 from agent_platform.db.models import (
     Agent,
@@ -24,7 +32,10 @@ from agent_platform.db.models import (
     KnowledgeBase,
     LLMModel,
     MCPServer,
+    RemoteTool,
+    Skill,
 )
+from agent_platform.llm.catalog import available_model_filter
 
 router = APIRouter(tags=["agents"])
 
@@ -74,6 +85,7 @@ class AgentOut(BaseModel):
     created_by: UUID | None = None
     visibility: str = "tenant"
     can_edit: bool = False
+    tenant_owned: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -98,7 +110,8 @@ class AgentCreate(BaseModel):
     knowledge_base_ids: list[str] = Field(default_factory=list)
     graph_knowledge_base_ids: list[str] = Field(default_factory=list)
     child_ids: list[str] = Field(default_factory=list)
-    visibility: str = Field(default="tenant", pattern="^(tenant|private)$")
+    tenant_owned: bool = False
+    visibility: str = Field(default="private", pattern="^(tenant|private)$")
 
 
 class AgentUpdate(BaseModel):
@@ -160,7 +173,8 @@ async def admin_list_agents(
         .order_by(Agent.created_at)
     )
     agents = result.scalars().all()
-    return [_agent_to_dict(a, user=user) for a in agents]
+    admin = await is_tenant_admin(db, user.id, user.tenant_id) if any(a.tenant_owned for a in agents) else False
+    return [_agent_to_dict(a, user=user, admin=admin) for a in agents]
 
 
 @router.post("/api/admin/agents", response_model=AgentOut)
@@ -169,9 +183,10 @@ async def admin_create_agent(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
+    await check_creation(db, user, req.tenant_owned, req.visibility)
     if req.model_id:
         result = await db.execute(
-            select(LLMModel).where(LLMModel.id == req.model_id, LLMModel.tenant_id == user.tenant_id)
+            select(LLMModel).where(LLMModel.id == req.model_id, available_model_filter(user.tenant_id))
         )
         if not result.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="模型不存在")
@@ -195,11 +210,13 @@ async def admin_create_agent(
         created_by=user.id,
         tenant_id=user.tenant_id,
         visibility=req.visibility,
+        tenant_owned=req.tenant_owned,
     )
     db.add(agent)
     await db.flush()
 
     # Validate MCP server bindings belong to the same tenant
+    await _validate_remote_tools(db, user, req.enabled_tools)
     if req.mcp_server_ids:
         await _validate_mcp_servers(db, user, req.mcp_server_ids)
     if req.mcp_all_tools_server_ids:
@@ -209,6 +226,7 @@ async def admin_create_agent(
 
     # Bind skills
     if req.skill_ids:
+        await _validate_skills(db, user, req.skill_ids)
         for sid in req.skill_ids:
             skill_uuid = UUID(sid) if isinstance(sid, str) else sid
             db.add(AgentSkill(agent_id=agent.id, skill_id=skill_uuid))
@@ -248,7 +266,7 @@ async def admin_create_agent(
         .where(Agent.id == agent.id)
     )
     agent = result.scalar_one()
-    return _agent_to_dict(agent, user=user)
+    return _agent_to_dict(agent, user=user, admin=bool(agent.tenant_owned))
 
 
 @router.put("/api/admin/agents/{agent_id}", response_model=AgentOut)
@@ -274,9 +292,9 @@ async def admin_update_agent(
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail="智能体不存在")
-    if agent.created_by != user.id:
-        raise HTTPException(status_code=403, detail="只有智能体创建者可以修改配置")
+    await require_management(db, agent, user)
 
+    require_operational(agent)
     if req.is_set("name"):
         agent.name = req.name
     if req.is_set("description"):
@@ -288,12 +306,13 @@ async def admin_update_agent(
     if req.is_set("model_id"):
         if req.model_id is not None:
             model_result = await db.execute(
-                select(LLMModel).where(LLMModel.id == req.model_id, LLMModel.tenant_id == user.tenant_id)
+                select(LLMModel).where(LLMModel.id == req.model_id, available_model_filter(user.tenant_id))
             )
             if not model_result.scalar_one_or_none():
                 raise HTTPException(status_code=404, detail="模型不存在")
         agent.model_id = req.model_id
     if req.is_set("enabled_tools"):
+        await _validate_remote_tools(db, user, req.enabled_tools or [])
         agent.enabled_tools = req.enabled_tools if req.enabled_tools is not None else []
     if req.is_set("mcp_server_ids"):
         if req.mcp_server_ids:
@@ -330,6 +349,7 @@ async def admin_update_agent(
     if req.is_set("is_active"):
         agent.is_active = req.is_active
     if req.is_set("visibility"):
+        await check_creation(db, user, agent.tenant_owned, req.visibility)
         agent.visibility = req.visibility
 
     # Update skill bindings if provided
@@ -340,6 +360,7 @@ async def admin_update_agent(
             )
         )
         if req.skill_ids:
+            await _validate_skills(db, user, req.skill_ids)
             for sid in req.skill_ids:
                 skill_uuid = UUID(sid) if isinstance(sid, str) else sid
                 db.add(AgentSkill(agent_id=agent_id, skill_id=skill_uuid))
@@ -393,7 +414,7 @@ async def admin_update_agent(
         .execution_options(populate_existing=True)
     )
     agent = result.scalar_one()
-    return _agent_to_dict(agent, user=user)
+    return _agent_to_dict(agent, user=user, admin=bool(agent.tenant_owned))
 
 
 @router.delete("/api/admin/agents/{agent_id}")
@@ -408,8 +429,7 @@ async def admin_delete_agent(
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail="智能体不存在")
-    if agent.created_by != user.id:
-        raise HTTPException(status_code=403, detail="只有智能体创建者可以删除")
+    await require_management(db, agent, user)
 
     # Clean up relationships (both directions)
     await db.execute(
@@ -468,7 +488,8 @@ async def list_agents(
         .order_by(Agent.created_at)
     )
     agents = result.scalars().all()
-    return [_agent_to_dict(a, include_prompt=False, user=user) for a in agents]
+    admin = await is_tenant_admin(db, user.id, user.tenant_id) if any(a.tenant_owned for a in agents) else False
+    return [_agent_to_dict(a, include_prompt=False, user=user, admin=admin) for a in agents]
 
 
 @router.get("/api/agents/{agent_id}", response_model=AgentOut)
@@ -494,7 +515,8 @@ async def get_agent(
     if not agent:
         raise HTTPException(status_code=404, detail="智能体不存在")
 
-    return _agent_to_dict(agent, include_prompt=False, user=user)
+    admin = agent.tenant_owned and await is_tenant_admin(db, user.id, user.tenant_id)
+    return _agent_to_dict(agent, include_prompt=False, user=user, admin=admin)
 
 
 @router.get("/api/agents/{agent_id}/stats")
@@ -755,6 +777,79 @@ async def _validate_graph_knowledge_bases(
         raise HTTPException(status_code=404, detail="图谱知识库不存在或无权访问")
 
 
+async def _validate_skills(db, user, skill_ids) -> None:
+    from agent_platform.db.models import Skill
+    from agent_platform.skills.service import skill_filter
+
+    ids = {UUID(str(value)) for value in skill_ids}
+    allowed = await db.scalars(select(Skill.id).where(
+        Skill.id.in_(ids), Skill.is_active, skill_filter(user.id, user.tenant_id, shared=True)))
+    if set(allowed) != ids:
+        raise HTTPException(404, "技能不存在或无权使用")
+
+
+async def _validate_remote_tools(db, user, names, *, publishing=False, shared=False) -> None:
+    if not names:
+        return
+    tools = (await db.scalars(select(RemoteTool).where(RemoteTool.name.in_(names)))).all()
+    allowed = visible_filter(RemoteTool, user.id, user.tenant_id)
+    if publishing:
+        allowed &= RemoteTool.is_active
+    if shared:
+        allowed &= RemoteTool.visibility == "tenant"
+    if tools:
+        valid = set(await db.scalars(select(RemoteTool.name).where(RemoteTool.name.in_(names), allowed)))
+        if any(tool.name not in valid for tool in tools):
+            raise HTTPException(422, "远程工具不存在、不可用或不可共享")
+    # An absent namespaced function must not silently become a grant after deletion.
+    import re
+
+    if any(re.match(r"^r[0-9a-f]{12}_", name) and name not in {t.name for t in tools} for name in names):
+        raise HTTPException(422, "远程工具已删除或改名，请重新选择")
+
+
+async def validate_publication(db: AsyncSession, user, agent: Agent) -> None:
+    """Check stored link rows before projecting a version via filtered relationships."""
+    from agent_platform.skills.service import skill_filter
+
+    shared = agent.visibility == "tenant"
+    for link, source, target, resource in (
+        (AgentKnowledgeBase, AgentKnowledgeBase.agent_id, AgentKnowledgeBase.knowledge_base_id, KnowledgeBase),
+        (AgentGraphKnowledgeBase, AgentGraphKnowledgeBase.agent_id, AgentGraphKnowledgeBase.knowledge_base_id, GraphKnowledgeBase),
+        (AgentRelationship, AgentRelationship.parent_id, AgentRelationship.child_id, Agent),
+        (AgentSkill, AgentSkill.agent_id, AgentSkill.skill_id, Skill),
+    ):
+        bound = set(await db.scalars(select(target).select_from(link).where(source == agent.id)))
+        if not bound:
+            continue
+        if resource is Skill:
+            allowed = skill_filter(user.id, agent.tenant_id, shared=True)
+            if shared:
+                allowed &= Skill.is_public
+        else:
+            allowed = visible_filter(resource, user.id, agent.tenant_id)
+            if shared:
+                allowed &= resource.visibility == "tenant"
+        visible = await db.scalars(select(resource.id).where(resource.id.in_(bound), resource.is_active, allowed))
+        if set(visible) != bound:
+            raise HTTPException(422, "关联资源不可用或共享范围不足，请检查技能、知识库及子智能体")
+    try:
+        servers = {UUID(str(item)) for item in agent.mcp_server_ids or []}
+        all_tools = {UUID(str(item)) for item in agent.mcp_all_tools_server_ids or []}
+    except ValueError as error:
+        raise HTTPException(422, "MCP 服务绑定无效") from error
+    if not all_tools.issubset(servers):
+        raise HTTPException(422, "请重新选择 MCP 服务")
+    if servers:
+        allowed = visible_filter(MCPServer, user.id, agent.tenant_id)
+        if shared:
+            allowed &= MCPServer.visibility == "tenant"
+        valid = await db.scalars(select(MCPServer.id).where(MCPServer.id.in_(servers), MCPServer.is_active, allowed))
+        if set(valid) != servers:
+            raise HTTPException(422, "MCP 服务不可用或未共享")
+    await _validate_remote_tools(db, user, agent.enabled_tools, publishing=True, shared=shared)
+
+
 async def _validate_mcp_servers(db: AsyncSession, user, mcp_server_ids: list[str]) -> None:
     ids = [UUID(value) if isinstance(value, str) else value for value in mcp_server_ids]
     if not ids:
@@ -762,14 +857,14 @@ async def _validate_mcp_servers(db: AsyncSession, user, mcp_server_ids: list[str
     result = await db.execute(
         select(MCPServer.id).where(
             MCPServer.id.in_(ids),
-            MCPServer.tenant_id == user.tenant_id,
+            visible_filter(MCPServer, user.id, user.tenant_id),
         )
     )
     if set(result.scalars().all()) != set(ids):
         raise HTTPException(status_code=404, detail="MCP Server 不存在或无权访问")
 
 
-def _agent_to_dict(agent: Agent, include_prompt: bool = True, user=None) -> dict:
+def _agent_to_dict(agent: Agent, include_prompt: bool = True, user=None, admin: bool = False) -> dict:
     from agent_platform.cloud_browser.runtime import get_runtime
 
     d = {
@@ -800,8 +895,13 @@ def _agent_to_dict(agent: Agent, include_prompt: bool = True, user=None) -> dict
         "tenant_id": agent.tenant_id,
         "created_by": agent.created_by,
         "visibility": agent.visibility or "tenant",
-        "can_edit": bool(user and agent.created_by == user.id),
+        "tenant_owned": bool(getattr(agent, "tenant_owned", False)),
+        "can_edit": bool(user and can_manage(agent, user.id, user.tenant_id, admin)),
     }
-    if include_prompt:
+    if not d["can_edit"]:
+        for key in ("mcp_server_ids", "mcp_all_tools_server_ids", "enabled_tools",
+                    "knowledge_base_ids", "graph_knowledge_base_ids", "skill_ids"):
+            d[key] = []
+    if include_prompt and d["can_edit"]:
         d["system_prompt"] = agent.system_prompt
     return d

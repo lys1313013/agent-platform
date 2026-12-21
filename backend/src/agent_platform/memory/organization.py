@@ -200,7 +200,9 @@ async def apply(db, user_id: UUID, plan_id: UUID, selections: list[dict]) -> Mem
         .where(MemoryOrganizePlan.id == plan_id, MemoryOrganizePlan.user_id == user_id)
         .with_for_update()
     )
-    if plan is None:
+    from agent_platform.memory.scope import same_tenant
+
+    if plan is None or not same_tenant(plan.originals):
         raise HTTPException(404, "整理预览不存在")
     payload_digest = digest(sorted(selections, key=lambda item: item["id"]))
     if plan.applied_change_id:

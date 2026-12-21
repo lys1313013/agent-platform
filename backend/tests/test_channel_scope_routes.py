@@ -1,4 +1,4 @@
-"""Channel management requires an admin; member bindings stay channel-local."""
+"""Channel owners manage their own resources, while bindings stay channel-local."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +16,7 @@ from agent_platform.interface.routes import channels
 
 
 @pytest.mark.asyncio
-async def test_admin_channel_management_and_member_binding_scope(db_session, monkeypatch):
+async def test_personal_channel_management_and_member_binding_scope(db_session, monkeypatch):
     tenant_id = uuid4()
     user = User(
         tenant_id=tenant_id,
@@ -47,14 +47,10 @@ async def test_admin_channel_management_and_member_binding_scope(db_session, mon
             "app_secret": "test",
             "mode": "websocket",
         }
-        # Members cannot inspect or mutate channel configuration.
-        assert (await client.get("/api/channels")).status_code == 403
-        assert (await client.post("/api/channels", json=payload)).status_code == 403
-        assert (
-            await client.put(f"/api/channels/{uuid4()}", json={"name": "forbidden"})
-        ).status_code == 403
-        assert (await client.post(f"/api/channels/{uuid4()}/enable")).status_code == 403
-        user.role = "admin"
+        assert (await client.get("/api/channels")).json() == []
+        assert (await client.post("/api/channels", json=payload)).status_code == 404
+        assert (await client.post("/api/channels", json={**payload, "tenant_owned": True})).status_code == 403
+        agent.created_by = user.id
         await db_session.flush()
         first = await client.post("/api/channels", json=payload)
         assert first.status_code == 201, first.text
@@ -67,11 +63,15 @@ async def test_admin_channel_management_and_member_binding_scope(db_session, mon
         result = await client.put(f"/api/channels/{first_id}", json={"name": "renamed"})
         assert result.status_code == 200 and result.json()["name"] == "renamed"
         assert len((await client.get("/api/channels")).json()) == 2
-        # Members may manage their own bindings, but cannot disable/delete channels.
-        user.role = "user"
-        await db_session.flush()
-        assert (await client.post(f"/api/channels/{first_id}/disable")).status_code == 403
-        assert (await client.delete(f"/api/channels/{first_id}")).status_code == 403
+        # A different member (even one with the old global role) has no management access.
+        owner = user
+        user = User(id=uuid4(), tenant_id=tenant_id, role="admin")
+        assert (await client.get("/api/channels")).json() == []
+        assert (await client.get("/api/channels/available")).json() == []
+        assert (await client.post(f"/api/channels/{first_id}/disable")).status_code == 404
+        assert (await client.delete(f"/api/channels/{first_id}")).status_code == 404
+        assert (await client.put(f"/api/channels/{first_id}", json={"name": "forbidden"})).status_code == 404
+        user = owner
         from uuid import UUID
 
         code, _ = await issue_bind_code(db_session, UUID(first_id), "external_member", tenant_id)

@@ -203,7 +203,13 @@ async def unbind_external(
     if binding is None:
         return
 
-    from agent_platform.db.models import ChannelSessionMapping
+    from agent_platform.db.models import ChannelSessionMapping, CronJob
+
+    # A task created before explicit recipients must not target another identity after unlink.
+    await db.execute(update(CronJob).where(
+        CronJob.tenant_id == tenant_id, CronJob.user_id == binding.user_id,
+        CronJob.channel_id == channel_id, CronJob.channel_binding_id.is_(None),
+    ).values(channel_binding_id=binding.id))
     await db.execute(
         update(ChannelSessionMapping).where(
             ChannelSessionMapping.channel_id == channel_id,

@@ -1,3 +1,5 @@
+import { ResourceScope, ResourceFilter } from '@/components/ResourceScope';
+import { matchesScope, resourceScope } from '@/lib/resourceScope';
 import { errorMessage, isFormValidationError } from '@/lib/errors';
 import { useState, useEffect, useCallback } from 'react';
 import {
@@ -53,9 +55,8 @@ const STATUS_META: Record<string, { color: string; label: string }> = {
 type TransportType = 'sse' | 'streamable-http';
 
 export default function McpManagementPage() {
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
-  return isAdmin ? <McpManagementPageContent /> : <Navigate to="/" replace />;
+  const canUse = useAuthStore((s) => s.permissions.includes('resources.own'));
+  return canUse ? <McpManagementPageContent /> : <Navigate to="/" replace />;
 }
 
 function McpManagementPageContent() {
@@ -63,6 +64,8 @@ function McpManagementPageContent() {
 
   // ---- List state ----
   const [servers, setServers] = useState<McpServer[]>([]);
+  const [scope, setScope] = useState('all');
+  const visibleItems = servers.filter(item => matchesScope(item, scope));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -112,11 +115,12 @@ function McpManagementPageContent() {
     if (server) {
       setEditingServer(server);
       form.setFieldsValue({
+        visibility: server.tenant_owned ? 'public' : server.visibility,
         name: server.name,
         transport_type: server.transport_type,
         url: server.url,
         headers: Object.entries(server.headers || {}).map(([k, v]) => `${k}=${v}`).join('\n'),
-        tool_prefix: server.tool_prefix || '',
+        tool_prefix: server.configured_prefix ?? server.tool_prefix ?? '',
         timeout: server.timeout,
         is_active: server.is_active,
       });
@@ -134,15 +138,17 @@ function McpManagementPageContent() {
 
   // ---- Save (create or update) ----
   const handleSave = async () => {
+    if (saving) return;
     try {
       const values = await form.validateFields();
       setSaving(true);
       const payload = {
+        ...resourceScope(values.visibility ?? 'private', !!editingServer),
         name: values.name,
         transport_type: values.transport_type as TransportType,
         url: values.url,
         headers: parseKeyValue(values.headers || ''),
-        tool_prefix: values.tool_prefix || undefined,
+        tool_prefix: values.tool_prefix || '',
         timeout: values.timeout,
         is_active: values.is_active,
       };
@@ -220,12 +226,13 @@ function McpManagementPageContent() {
           </Button>
         </div>
 
+        <div className="mb-4"><ResourceFilter value={scope} onChange={setScope} /></div>
         {/* Empty state */}
         {loading ? (
           <div className="flex items-center justify-center py-24">
             <Spin size="large" />
           </div>
-        ) : servers.length === 0 ? (
+        ) : visibleItems.length === 0 ? (
           <Card>
             <Empty description="暂无 MCP Server，请添加以扩展 Agent 的工具能力。" image={Empty.PRESENTED_IMAGE_SIMPLE}>
               <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>
@@ -235,7 +242,7 @@ function McpManagementPageContent() {
           </Card>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {servers.map((server) => {
+            {visibleItems.map((server) => {
               const statusInfo = STATUS_META[server.status] || STATUS_META.disconnected;
               const transportInfo = TRANSPORT_META[server.transport_type] || TRANSPORT_META['sse'];
               return (
@@ -252,12 +259,12 @@ function McpManagementPageContent() {
                       <Tag color={statusInfo.color} className="ml-1">
                         {statusInfo.label}
                       </Tag>
-                      {server.tool_prefix && (
-                        <Tag color="blue">前缀: {server.tool_prefix}</Tag>
+                      {server.configured_prefix && (
+                        <Tag color="blue">{server.configured_prefix}</Tag>
                       )}
                     </div>
                   }
-                  extra={
+                  extra={server.can_edit && (
                     <Space size={4}>
                       <Tooltip title="刷新连接">
                         <Button
@@ -291,8 +298,10 @@ function McpManagementPageContent() {
                         </Tooltip>
                       </Popconfirm>
                     </Space>
-                  }
+                  )}
                 >
+                  <Tag className="mb-3">{server.tenant_owned ? '租户公共' : server.visibility === 'tenant'
+                    ? (server.can_edit ? '我已共享' : '租户共享 · 仅使用') : '仅自己可用'}</Tag>
                   <div className="space-y-2 text-sm">
                     {/* Transport type */}
                     <div className="flex items-center gap-2">
@@ -308,7 +317,7 @@ function McpManagementPageContent() {
                     <div className="flex items-start gap-2">
                       <Text type="secondary" className="w-20 shrink-0">URL</Text>
                       <Text className="font-mono text-xs truncate" code>
-                        {server.url}
+                        {server.url || '由共享者管理'}
                       </Text>
                     </div>
 
@@ -375,6 +384,7 @@ function McpManagementPageContent() {
             }}
             className="mt-4"
           >
+            <ResourceScope editing={!!editingServer} tenantOwned={editingServer?.tenant_owned} />
             <Form.Item
               name="name"
               label="名称"
@@ -407,7 +417,7 @@ function McpManagementPageContent() {
               ]}
               tooltip="SSE 端点或 Streamable HTTP 端点的完整 URL"
             >
-              <Input placeholder="http://localhost:3000/mcp" />
+              <Input placeholder="https://tools.example.com/mcp" />
             </Form.Item>
 
             <Form.Item
@@ -424,7 +434,7 @@ function McpManagementPageContent() {
             <Form.Item
               name="tool_prefix"
               label="工具前缀"
-              tooltip="为工具名称添加前缀以避免不同 Server 之间的工具名冲突（可选）"
+              tooltip="平台自动分配独立前缀，新建时可再添加最多 18 个字母、数字、下划线或短横线"
             >
               <Input placeholder="例如：github_（可选）" />
             </Form.Item>

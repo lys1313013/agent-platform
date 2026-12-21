@@ -315,6 +315,7 @@ export interface SkillSource {
 }
 
 export interface Skill {
+  can_edit?: boolean;
   provenance?: { created?: SkillSource; modified?: SkillSource };
   verification?: { status?: string; note?: string };
   id: string;
@@ -351,6 +352,7 @@ export interface SkillListResponse {
 }
 
 export interface SkillSearchResult {
+  can_edit?: boolean;
   provenance?: Skill['provenance'];
   verification?: Skill['verification'];
   is_public?: boolean;
@@ -420,6 +422,10 @@ export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 export type AuthType = 'none' | 'bearer' | 'api_key' | 'basic' | 'custom_header';
 
 export interface RemoteTool {
+  configured_name?: string;
+  visibility: 'private' | 'tenant';
+  tenant_owned: boolean;
+  can_edit: boolean;
   id: string;
   name: string;
   label: string;
@@ -440,6 +446,8 @@ export interface RemoteTool {
 }
 
 export interface RemoteToolCreate {
+  visibility?: 'private' | 'tenant';
+  tenant_owned?: boolean;
   name: string;
   label: string;
   description: string;
@@ -457,6 +465,7 @@ export interface RemoteToolCreate {
 }
 
 export interface RemoteToolUpdate {
+  visibility?: 'private' | 'tenant';
   name?: string;
   label?: string;
   description?: string;
@@ -487,7 +496,21 @@ export type ChannelType = 'feishu' | 'dingtalk' | 'wecom' | 'wecom_bot';
 export type ChannelMode = 'websocket' | 'webhook';
 export type ChannelStatus = 'enabled' | 'disabled' | 'error';
 
+export interface ChannelOption {
+  id: string;
+  channel_type: ChannelType;
+  name: string;
+  status: ChannelStatus;
+  tenant_owned: boolean;
+  is_mine: boolean;
+  matches_agent: boolean;
+}
+
 export interface Channel {
+  visibility: 'private' | 'tenant' | 'legacy';
+  tenant_owned: boolean;
+  bindings_count: number;
+  jobs_count: number;
   id: string;
   channel_type: ChannelType;
   name: string;
@@ -506,6 +529,8 @@ export interface Channel {
 }
 
 export interface ChannelCreate {
+  visibility?: 'tenant' | 'private';
+  tenant_owned?: boolean;
   name: string;
   channel_type?: ChannelType;
   agent_id: string;
@@ -520,6 +545,7 @@ export interface ChannelCreate {
 }
 
 export interface ChannelUpdate {
+  visibility?: 'tenant' | 'private';
   name?: string;
   agent_id?: string;
   app_id?: string;
@@ -545,6 +571,7 @@ export interface ChannelBinding {
 // ---- Agents ----
 
 export interface Agent {
+  tenant_owned?: boolean;
   cloud_browser_enabled?: boolean;
   id: string;
   name: string;
@@ -702,6 +729,8 @@ export interface AgentVersion {
 }
 
 export interface AgentApiDoc {
+  can_publish?: boolean;
+  api_enabled?: boolean;
   agent_id: string;
   agent_name: string;
   agent_description: string | null;
@@ -719,6 +748,7 @@ export interface AgentApiDoc {
 // ---- Cron Jobs ----
 
 export interface CronJob {
+  channel_binding_id?: string | null;
   id: string;
   agent_id: string | null;
   model_id: string | null;

@@ -16,12 +16,13 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_platform.core.execution_scope import bind_execution_scope, resolve_background_tenant
-from agent_platform.db.models import DailyMemory, Memory, Session
+from agent_platform.core.session_access import in_session_tenant
+from agent_platform.db.models import Agent, DailyMemory, Memory, Session
+from agent_platform.memory.scope import memory_tenant
 from agent_platform.memory.service import (
     MemoryService,
     create_default_provider_for_user,
     memory_scope,
-    resolve_tenant_id,
 )
 
 logger = structlog.get_logger()
@@ -93,11 +94,12 @@ class DailyMemoryService:
         user_id: UUID,
         day: date,
         agent_id: UUID | None = None,
+        tenant_id: UUID | None = None,
     ) -> DailyMemory | None:
         result = await db.execute(
             select(DailyMemory).where(
                 DailyMemory.user_id == user_id, DailyMemory.date == day,
-                memory_scope(DailyMemory, agent_id)
+                memory_scope(DailyMemory, agent_id, tenant_id=tenant_id)
             )
         )
         return result.scalar_one_or_none()
@@ -138,13 +140,13 @@ class DailyMemoryService:
         agent_id: UUID | None = None,
     ) -> DailyMemory:
         """Insert or update the daily memory for (user_id, agent_id, day)."""
-        memory = await DailyMemoryService.get_by_date(db, user_id, day, agent_id=agent_id)
+        memory = await DailyMemoryService.get_by_date(db, user_id, day, agent_id=agent_id, tenant_id=tenant_id)
         search_vec = MemoryService._tokenize(content)
         if memory is None:
             memory = DailyMemory(
                 user_id=user_id,
                 agent_id=agent_id,
-                tenant_id=tenant_id or await resolve_tenant_id(db, user_id),
+                tenant_id=memory_tenant(tenant_id),
                 date=day,
                 content=content,
                 search_vec=search_vec,
@@ -388,7 +390,7 @@ class DailyMemoryService:
                         select(Session.id, Session.title)
                         .where(
                             Session.user_id == user_id,
-                            Session.agent_id == agent_id,
+                            Session.agent_id == agent_id, in_session_tenant(tenant_id),
                             Session.browser_private.is_(False), Session.updated_at >= start,
                             Session.updated_at < end,
                         )
@@ -479,18 +481,22 @@ async def run_daily_consolidation(day: date | None = None) -> dict:
     factory = get_session_factory()
     async with factory() as db:
         result = await db.execute(
-            select(Session.user_id, Session.agent_id)
+            select(Session.user_id, Session.agent_id, func.coalesce(Session.tenant_id, Agent.tenant_id))
+            .outerjoin(Agent, Agent.id == Session.agent_id)
             .where(Session.browser_private.is_(False), Session.updated_at >= start, Session.updated_at < end)
-            .group_by(Session.user_id, Session.agent_id)
+            .distinct()
         )
         user_scopes = list(result.all())
 
     consolidated = 0
-    for uid, agent_id in user_scopes:
-        memory = await DailyMemoryService.consolidate_day(uid, day, agent_id=agent_id)
+    for uid, agent_id, tenant_id in user_scopes:
+        if not tenant_id:
+            logger.error("daily_memory_missing_tenant", user_id=str(uid), agent_id=str(agent_id))
+            continue
+        memory = await DailyMemoryService.consolidate_day(uid, day, agent_id=agent_id, tenant_id=tenant_id)
         if memory is not None:
             consolidated += 1
 
-    stats = {"day": str(day), "users": len({uid for uid, _ in user_scopes}), "consolidated": consolidated}
+    stats = {"day": str(day), "users": len({uid for uid, _, _ in user_scopes}), "consolidated": consolidated}
     logger.info("daily_memory_consolidation_run", **stats)
     return stats

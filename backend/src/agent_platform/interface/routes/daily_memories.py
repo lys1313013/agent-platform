@@ -17,9 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent_platform.auth.dependencies import CurrentUser
 from agent_platform.db.connection import get_db
 from agent_platform.db.models import DailyMemory
+from agent_platform.interface.routes.memories import memory_management
 from agent_platform.memory.daily import DailyMemoryService
 
-router = APIRouter(prefix="/api/memories/daily", tags=["memories"])
+router = APIRouter(prefix="/api/memories/daily", tags=["memories"], dependencies=[Depends(memory_management)])
 
 
 class DailyMemoryOut(BaseModel):
@@ -65,7 +66,7 @@ async def regenerate_daily_memory(
     agent_id: UUID | None = Query(default=None),
 ) -> DailyMemory:
     """Re-run LLM consolidation for a specific day (uses its own DB session)."""
-    memory = await DailyMemoryService.consolidate_day(user.id, day, agent_id=agent_id)
+    memory = await DailyMemoryService.consolidate_day(user.id, day, agent_id=agent_id, tenant_id=user.tenant_id)
     if memory is None:
         raise HTTPException(
             status_code=404,

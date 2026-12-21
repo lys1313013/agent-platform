@@ -1,5 +1,7 @@
+import { useSearchParams } from 'react-router-dom';
+import DatasetPermissions from '@/components/DatasetPermissions';
 import { isFormValidationError } from '@/lib/errors';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import {
   ApartmentOutlined,
@@ -42,11 +44,15 @@ export default function TenantManagementPage() {
   const { message } = App.useApp();
   const role = useAuthStore((state) => state.role);
   const [tenants, setTenants] = useState<Tenant[]>([]);
+  const loadProfile = useAuthStore((s) => s.loadProfile);
+  const [roleSaving, setRoleSaving] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [tenantModalOpen, setTenantModalOpen] = useState(false);
   const [editingTenant, setEditingTenant] = useState<Tenant | null>(null);
   const [selectedTenant, setSelectedTenant] = useState<Tenant | null>(null);
+  const membersFor = useRef<string | null>(null);
+  const membersRequest = useRef(0);
   const [users, setUsers] = useState<TenantUser[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [memberModalOpen, setMemberModalOpen] = useState(false);
@@ -68,19 +74,40 @@ export default function TenantManagementPage() {
   }, [message]);
 
   const loadUsers = useCallback(async (tenant: Tenant) => {
+    if (membersFor.current !== tenant.id) return;
+    const request = ++membersRequest.current;
     setUsersLoading(true);
     try {
-      setUsers(await tenantsApi.listUsers(tenant.id));
+      const list = await tenantsApi.listUsers(tenant.id);
+      if (request === membersRequest.current) setUsers(list);
     } catch (error) {
-      message.error(error instanceof Error ? error.message : '加载租户用户失败');
+      if (request === membersRequest.current) {
+        setUsers([]);
+        message.error(error instanceof Error ? error.message : '加载租户用户失败');
+      }
     } finally {
-      setUsersLoading(false);
+      if (request === membersRequest.current) setUsersLoading(false);
     }
   }, [message]);
 
   useEffect(() => {
     if (role === 'superadmin') void loadTenants();
   }, [role, loadTenants]);
+
+  const openUsers = useCallback(async (tenant: Tenant) => {
+    membersFor.current = tenant.id;
+    setSelectedTenant(tenant);
+    setUsers([]);
+    await loadUsers(tenant);
+  }, [loadUsers]);
+
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const requested = tenants.find(t => t.id === params.get('members'));
+    if (!requested || role !== 'superadmin') return;
+    void openUsers(requested);
+    setParams({}, { replace: true });
+  }, [openUsers, tenants, params, setParams, role]);
 
   const summary = useMemo(
     () => ({
@@ -115,6 +142,7 @@ export default function TenantManagementPage() {
   };
 
   const saveTenant = async () => {
+    if (saving) return;
     try {
       const values = await tenantForm.validateFields();
       setSaving(true);
@@ -122,11 +150,11 @@ export default function TenantManagementPage() {
         await tenantsApi.update(editingTenant.id, values);
         message.success('租户已更新');
       } else {
-        await tenantsApi.create({ name: values.name, slug: values.slug });
+        await tenantsApi.create({ name: values.name, slug: values.slug, admin_username: values.admin_username.trim() });
         message.success('租户已创建');
       }
       setTenantModalOpen(false);
-      await loadTenants();
+      await Promise.all([loadTenants(), loadProfile()]);
     } catch (error) {
       if (!isFormValidationError(error)) {
         message.error(error instanceof Error ? error.message : '保存失败');
@@ -136,16 +164,13 @@ export default function TenantManagementPage() {
     }
   };
 
-  const openUsers = async (tenant: Tenant) => {
-    setSelectedTenant(tenant);
-    setUsers([]);
-    await loadUsers(tenant);
-  };
-
   const openMemberModal = async () => {
+    if (!selectedTenant || memberLoading) return;
     try {
       setMemberLoading(true);
-      setAllUsers(await usersApi.list());
+      const list = await usersApi.list();
+      if (membersFor.current !== selectedTenant.id) return;
+      setAllUsers(list);
       setSelectedUserIds([]);
       setMemberModalOpen(true);
     } catch (error) {
@@ -156,13 +181,13 @@ export default function TenantManagementPage() {
   };
 
   const assignUsers = async () => {
-    if (!selectedTenant || selectedUserIds.length === 0) return;
+    if (saving || !selectedTenant || selectedUserIds.length === 0) return;
     try {
       setSaving(true);
       const result = await tenantsApi.assignUsers(selectedTenant.id, selectedUserIds);
       message.success(`已添加 ${result.added_count} 名用户`);
       setMemberModalOpen(false);
-      await Promise.all([loadUsers(selectedTenant), loadTenants()]);
+      await Promise.all([loadUsers(selectedTenant), loadTenants(), loadProfile()]);
     } catch (error) {
       message.error(error instanceof Error ? error.message : '添加成员失败');
     } finally {
@@ -266,11 +291,30 @@ export default function TenantManagementPage() {
       title: '角色',
       dataIndex: 'role',
       width: 120,
-      render: (userRole: TenantUser['role']) => (
-        <Tag color={userRole === 'superadmin' ? 'purple' : userRole === 'admin' ? 'blue' : 'default'}>
-          {userRole === 'superadmin' ? '超级管理员' : userRole === 'admin' ? '管理员' : '用户'}
-        </Tag>
-      ),
+      render: (current: TenantUser['role'], user) => {
+        const next = current === 'admin' ? 'member' : 'admin';
+        return (
+          <Popconfirm
+            title={`将 ${user.username} 设为${next === 'admin' ? '租户管理员' : '普通成员'}？`}
+            okButtonProps={{ loading: roleSaving === user.id }}
+            onConfirm={async () => {
+              if (!selectedTenant || roleSaving) return;
+              setRoleSaving(user.id);
+              try {
+                await tenantsApi.changeRole(selectedTenant.id, user.id, next);
+                await Promise.all([loadUsers(selectedTenant), loadProfile()]);
+                message.success('租户角色已更新');
+              } catch (err) {
+                message.error(err instanceof Error ? err.message : '修改失败');
+              } finally { setRoleSaving(null); }
+            }}
+          >
+            <Button size="small" type="link" loading={roleSaving === user.id} disabled={!user.is_active && next === 'admin'}>
+              {current === 'admin' ? '租户管理员' : '普通成员'} <EditOutlined />
+            </Button>
+          </Popconfirm>
+        );
+      },
     },
     {
       title: '状态',
@@ -287,7 +331,7 @@ export default function TenantManagementPage() {
       render: (_, user) => (
         <Popconfirm
           title="移出租户？"
-          description="用户仍保留在其他租户中，并且必须至少属于一个租户。"
+          description="将解除该成员在本租户的账号绑定，暂停个人连接和定时任务，停止个人资源共享。其他租户不受影响。"
           okText="移出"
           okType="danger"
           cancelText="取消"
@@ -298,7 +342,7 @@ export default function TenantManagementPage() {
               setDeletingKey(`member:${user.id}`);
               await tenantsApi.removeUser(selectedTenant.id, user.id);
               message.success('用户已移出租户');
-              await Promise.all([loadUsers(selectedTenant), loadTenants()]);
+              await Promise.all([loadUsers(selectedTenant), loadTenants(), loadProfile()]);
             } catch (error) {
               message.error(error instanceof Error ? error.message : '移出失败');
             } finally {
@@ -393,6 +437,13 @@ export default function TenantManagementPage() {
           >
             <Input placeholder="example-tech" />
           </Form.Item>
+          {!editingTenant && (
+            <Form.Item name="admin_username" label="首位租户管理员" preserve={false}
+              rules={[{ required: true, whitespace: true, message: '请输入管理员的完整用户名' }]}
+              extra="此账号将加入新租户，管理员权限仅在该租户内生效。">
+              <Input autoComplete="off" placeholder="已有账号的完整用户名" maxLength={64} />
+            </Form.Item>
+          )}
           {editingTenant && (
             <Form.Item name="is_active" label="启用租户" valuePropName="checked">
               <Switch />
@@ -404,13 +455,18 @@ export default function TenantManagementPage() {
       <Drawer
         title={selectedTenant ? `${selectedTenant.name} · 用户` : '租户用户'}
         open={Boolean(selectedTenant)}
-        onClose={() => setSelectedTenant(null)}
+        onClose={() => {
+          membersFor.current = null;
+          ++membersRequest.current;
+          setUsersLoading(false);
+          setSelectedTenant(null);
+        }}
         size={760}
         extra={
           <Button
             type="primary"
             icon={<UserAddOutlined />}
-            disabled={!selectedTenant?.is_active}
+            disabled={!selectedTenant || usersLoading}
             loading={memberLoading}
             onClick={() => void openMemberModal()}
           >
@@ -427,6 +483,7 @@ export default function TenantManagementPage() {
           scroll={{ x: 620 }}
           locale={{ emptyText: '该租户暂无用户' }}
         />
+        {selectedTenant && <DatasetPermissions key={selectedTenant.id} tenantId={selectedTenant.id} users={users} />}
       </Drawer>
 
       <Modal

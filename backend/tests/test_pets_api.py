@@ -250,7 +250,7 @@ async def test_remove_pet_requires_owner(client: AsyncClient, db_session: AsyncS
 
 
 @pytest.mark.asyncio
-async def test_official_upload_requires_admin(client: AsyncClient, db_session: AsyncSession):
+async def test_official_upload_requires_superadmin(client: AsyncClient, db_session: AsyncSession):
     user = _make_user(OWNER_ID, TENANT_A, role="user")
     await _login_as(client, db_session, user)
     resp = await client.post(
@@ -260,7 +260,7 @@ async def test_official_upload_requires_admin(client: AsyncClient, db_session: A
     )
     assert resp.status_code == 400
 
-    admin = _make_user(uuid.uuid4(), TENANT_A, role="admin")
+    admin = _make_user(uuid.uuid4(), TENANT_A, role="superadmin")
     await _login_as(client, db_session, admin)
     pkg = await _upload(client, "official-pet", visibility="official")
     assert pkg["visibility"] == "official"
@@ -420,8 +420,8 @@ async def test_pet_chat_scoped_to_workspace(client: AsyncClient, db_session: Asy
     bind = await client.put(f"/api/pets/{pet_id}/agent", json={"agent_id": str(agent.id)})
     assert bind.status_code == 200, bind.text
 
-    ws_a = await WorkspaceService.create_workspace(db_session, owner.id, "空间 A")
-    ws_b = await WorkspaceService.create_workspace(db_session, owner.id, "空间 B")
+    ws_a = await WorkspaceService.create_workspace(db_session, owner.id, "空间 A", tenant_id=owner.tenant_id)
+    ws_b = await WorkspaceService.create_workspace(db_session, owner.id, "空间 B", tenant_id=owner.tenant_id)
 
     r_a = await client.post(f"/api/pets/{pet_id}/chat?workspace_id={ws_a.id}")
     r_b = await client.post(f"/api/pets/{pet_id}/chat?workspace_id={ws_b.id}")
@@ -442,3 +442,31 @@ async def test_pet_chat_scoped_to_workspace(client: AsyncClient, db_session: Asy
 
     missing = await client.post(f"/api/pets/{pet_id}/chat?workspace_id={uuid.uuid4()}")
     assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_platform_can_moderate_market_only_and_takedown_blocks_active_pet(client, db_session):
+    owner = _make_user(OWNER_ID, TENANT_A)
+    await _login_as(client, db_session, owner)
+    private = await _upload(client, "private-pet")
+    team = await _upload(client, "team-pet", visibility="tenant")
+    public = await _upload(client, "public-pet", visibility="public")
+    adopter = _make_user(OTHER_TENANT_ID, TENANT_B)
+    await _login_as(client, db_session, adopter)
+    pet = (await client.post(f"/api/pets/{public['id']}/adopt")).json()
+    path = f"/api/pets/{pet['id']}"
+    assert (await client.post(path + "/activate")).status_code == 200
+    admin = _make_user(uuid.uuid4(), TENANT_B, role="superadmin")
+    await _login_as(client, db_session, admin)
+    for item in (private, team):
+        url = f"/api/admin/pet-packages/{item['id']}"
+        assert (await client.put(url + "/visibility", json={"visibility": "official"})).status_code == 404
+        assert (await client.put(url + "/takedown", json={"taken_down": True})).status_code == 404
+    url = f"/api/admin/pet-packages/{public['id']}"
+    assert (await client.put(url + "/visibility", json={"visibility": "official"})).status_code == 200
+    assert (await client.put(url + "/takedown", json={"taken_down": True})).status_code == 200
+    await _login_as(client, db_session, adopter)
+    assert (await client.get("/api/pets/active")).json() is None
+    assert not (await client.get("/api/pets/mine")).json()
+    for action in ("/activate", "/interact", "/chat"):
+        assert (await client.post(path + action)).status_code == 404

@@ -240,6 +240,8 @@ class Scheduler:
             job = await self._load_job(db, job_id)
             if job is None:
                 raise ValueError(f"定时任务不存在: {job_id}")
+            if job.is_suspended:
+                raise ValueError("该任务已由租户管理员暂停")
             await self._execute_job(db, job)
 
     @staticmethod

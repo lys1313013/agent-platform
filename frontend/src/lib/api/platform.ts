@@ -1,4 +1,4 @@
-import type { RemoteTool, RemoteToolCreate, RemoteToolUpdate, RemoteToolTestResult, Channel, ChannelCreate, ChannelUpdate, ChannelBinding } from '../types';
+import type { RemoteTool, RemoteToolCreate, RemoteToolUpdate, RemoteToolTestResult, Channel, ChannelOption, ChannelCreate, ChannelUpdate, ChannelBinding } from '../types';
 import { request } from './transport';
 
 // ---- Webpage Artifacts (create_webpage 产物) ----
@@ -83,6 +83,12 @@ export const remoteToolsApi = {
 export const channelsApi = {
   list() {
     return request<Channel[]>('/channels');
+  },
+
+  available(boundOnly = false, agentId?: string) {
+    const params = new URLSearchParams({ bound_only: String(boundOnly) });
+    if (agentId) params.set('agent_id', agentId);
+    return request<ChannelOption[]>(`/channels/available?${params}`);
   },
 
   create(data: ChannelCreate) {

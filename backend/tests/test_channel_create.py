@@ -22,6 +22,7 @@ async def test_create_starts_saved_channel(monkeypatch, mode, startup_error):
     db = MagicMock()
     db.execute = AsyncMock(return_value=MagicMock())
     db.commit = AsyncMock()
+    db.flush = AsyncMock()
     db.refresh = AsyncMock()
     manager = SimpleNamespace(start_channel=AsyncMock())
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
@@ -38,10 +39,13 @@ async def test_create_starts_saved_channel(monkeypatch, mode, startup_error):
 
     manager.start_channel.side_effect = start
     result = await channels.create_channel(req, request, user, db)
-    saved = db.add.call_args.args[0]
+    saved = db.add.call_args_list[0].args[0]
     manager.start_channel.assert_awaited_once_with(saved)
     assert result["status"] == ("error" if startup_error else "enabled")
-    assert result["last_error"] == startup_error
+    if startup_error:
+        assert "重新启用" in result["last_error"] and startup_error not in str(result)
+    else:
+        assert result["last_error"] is None
     if mode == "webhook" and not startup_error:
         assert result["webhook_url"].endswith(f"/api/channels/webhook/{saved.channel_key}")
     else:
@@ -85,7 +89,7 @@ async def test_enable_feishu_webhook_without_auth_does_not_start(monkeypatch):
     channel = SimpleNamespace(
         channel_type="feishu", mode="webhook",
         verification_token_encrypted=None, encrypt_key_encrypted=None,
-        verification_token=None, encrypt_key=None, app_secret="",
+        verification_token=None, encrypt_key=None, app_secret="", is_suspended=False,
     )
     row = MagicMock()
     row.scalar_one_or_none.return_value = channel
@@ -95,7 +99,7 @@ async def test_enable_feishu_webhook_without_auth_does_not_start(monkeypatch):
     verify = AsyncMock()
     monkeypatch.setattr(channels, "_verify_channel_credentials", verify)
     with pytest.raises(HTTPException) as exc:
-        await channels.enable_channel(uuid4(), request, SimpleNamespace(tenant_id=uuid4()), db)
+        await channels.enable_channel(uuid4(), request, SimpleNamespace(tenant_id=uuid4(), id=uuid4()), db)
     assert exc.value.status_code == 400
     verify.assert_not_called()
     manager.start_channel.assert_not_called()
@@ -113,7 +117,7 @@ async def test_update_cannot_clear_last_webhook_credential():
     row.scalar_one_or_none.return_value = channel
     db = MagicMock(execute=AsyncMock(return_value=row))
     with pytest.raises(HTTPException) as exc:
-        await channels.update_channel(uuid4(), channels.ChannelUpdate(verification_token=""), SimpleNamespace(tenant_id=uuid4()), db, SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())))
+        await channels.update_channel(uuid4(), channels.ChannelUpdate(verification_token=""), SimpleNamespace(tenant_id=uuid4(), id=uuid4()), db, SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())))
     assert exc.value.status_code == 400
     assert channel.verification_token_encrypted == "token"
     db.commit.assert_not_called()

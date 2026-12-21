@@ -11,6 +11,7 @@ import structlog
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_platform.auth.permissions import can_manage, is_tenant_admin
 from agent_platform.db.models import (
     AgentGraphKnowledgeBase,
     GraphChunk,
@@ -72,6 +73,7 @@ async def list_kbs(db: AsyncSession, user) -> list[dict]:
             counts[kb_id] = count
         return counts
 
+    manager = await is_tenant_admin(db, user.id, user.tenant_id) if any(kb.tenant_owned for kb in kbs) else False
     entity_counts = await _counts(GraphEntity, GraphEntity.knowledge_base_id)
     rel_counts = await _counts(GraphRelationship, GraphRelationship.knowledge_base_id)
     doc_counts = await _counts(GraphDocument, GraphDocument.knowledge_base_id)
@@ -85,7 +87,8 @@ async def list_kbs(db: AsyncSession, user) -> list[dict]:
             "visibility": kb.visibility,
             "tenant_id": kb.tenant_id,
             "created_by": kb.created_by,
-            "can_edit": kb.created_by == user.id,
+            "can_edit": can_manage(kb, user.id, user.tenant_id, manager),
+            "tenant_owned": kb.tenant_owned,
             "entity_count": entity_counts.get(kb.id, 0),
             "relationship_count": rel_counts.get(kb.id, 0),
             "document_count": doc_counts.get(kb.id, 0),
@@ -104,7 +107,8 @@ def serialize_kb(kb: GraphKnowledgeBase, user) -> dict:
         "visibility": kb.visibility,
         "tenant_id": kb.tenant_id,
         "created_by": kb.created_by,
-        "can_edit": kb.created_by == user.id,
+        "can_edit": True,  # Called only after authorized creation/update.
+        "tenant_owned": kb.tenant_owned,
         "created_at": kb.created_at,
     }
 
@@ -116,13 +120,15 @@ async def create_kb(
     name: str,
     description: str | None,
     is_active: bool = True,
-    visibility: str = "tenant",
+    visibility: str = "private",
+    tenant_owned: bool = False,
 ) -> GraphKnowledgeBase:
     kb = GraphKnowledgeBase(
         name=name,
         description=description,
         is_active=is_active,
         visibility=visibility,
+        tenant_owned=tenant_owned,
         tenant_id=user.tenant_id,
         created_by=user.id,
     )

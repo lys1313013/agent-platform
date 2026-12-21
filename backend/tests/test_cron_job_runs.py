@@ -579,7 +579,7 @@ async def test_handler_create_cron_job_autobinds_channel(engine, db_session, mon
     )
 
     channel_id = uuid4()
-    await _add_channel(db_session, channel_id, tenant.id)
+    await _add_channel(db_session, channel_id, tenant.id, user.id)
     token = current_channel_send_ctx.set(
         ChannelSendContext(
             adapter=SimpleNamespace(channel_id=channel_id),
@@ -634,7 +634,7 @@ async def test_handler_create_cron_job_explicit_channel_wins(engine, db_session,
     )
 
     explicit_id, ctx_id = uuid4(), uuid4()
-    await _add_channel(db_session, explicit_id, tenant.id)
+    await _add_channel(db_session, explicit_id, tenant.id, user.id)
     token = current_channel_send_ctx.set(
         ChannelSendContext(
             adapter=SimpleNamespace(channel_id=ctx_id),
@@ -762,10 +762,12 @@ async def test_handler_delete_cron_job_scoped_to_tenant(engine, db_session, monk
         assert remaining is not None
 
 
-async def _add_channel(db, channel_id, tenant_id):
+async def _add_channel(db, channel_id, tenant_id, uid):
+    from agent_platform.db.models import ChannelBinding
+    db.add(ChannelBinding(channel_id=channel_id, tenant_id=tenant_id, external_id="recipient", user_id=uid))
     db.add(ChannelConfig(id=channel_id, tenant_id=tenant_id, agent_id=uuid4(), name="test",
                          app_id="test", app_secret_encrypted="test", mode="webhook",
-                         status="enabled", channel_key=str(channel_id), created_by=uuid4()))
+                         status="enabled", channel_key=str(channel_id), created_by=uid))
     await db.commit()
 
 

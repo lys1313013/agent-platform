@@ -77,7 +77,7 @@ async def cmd_reload_mcp(ctx: CommandContext) -> CommandResult:
     if ctx.tool_executor is None or ctx.tool_executor.mcp_manager is None:
         return CommandResult(content="MCP 管理器未初始化。")
     servers = (
-        await ctx.db.execute(select(MCPServer).where(MCPServer.is_active, MCPServer.tenant_id == ctx.tenant_id))
+        await ctx.db.execute(select(MCPServer).where(MCPServer.is_active, MCPServer.tenant_id == ctx.tenant_id, MCPServer.tenant_owned))
     ).scalars().all()
     if not servers:
         return CommandResult(content="没有已启用的 MCP 服务器。")
@@ -89,8 +89,8 @@ async def cmd_reload_mcp(ctx: CommandContext) -> CommandResult:
             await ctx.tool_executor.mcp_manager.add_server(server.id, config)
             ok += 1
             lines.append(f"- ✅ `{server.name}` 已重连")
-        except Exception as exc:
-            lines.append(f"- ❌ `{server.name}` 失败：{exc}")
+        except Exception:
+            lines.append(f"- ❌ `{server.name}` 重载失败")
     lines.append("")
     lines.append(f"共 {len(servers)} 个服务器，成功 {ok} 个。")
     return CommandResult(content="\n".join(lines))
@@ -99,7 +99,7 @@ async def cmd_reload_mcp(ctx: CommandContext) -> CommandResult:
 @command("reload-skills", group="工具", desc="清除技能仓库元数据缓存", permission="admin")
 async def cmd_reload_skills(ctx: CommandContext) -> CommandResult:
     clear_repo_cache()
-    count = await ctx.db.scalar(select(func.count(Skill.id)).where(Skill.is_active))
+    count = await ctx.db.scalar(select(func.count(Skill.id)).where(Skill.is_active, Skill.tenant_id == ctx.tenant_id))
     return CommandResult(content=f"✅ 已清除技能仓库缓存。当前启用技能 {count or 0} 个。")
 
 
@@ -132,8 +132,10 @@ async def cmd_status(ctx: CommandContext) -> CommandResult:
     lines.append(f"- **调度器**：{scheduled} 个定时任务")
     lines.append(f"  - 活动中 cron：{len(active_job_ids)}")
 
+    from agent_platform.workspaces.identity import sandbox_owner
+
     sandbox = ctx.tool_executor.sandbox_mgr if ctx.tool_executor else None
-    active = sandbox is not None and sandbox.get_active_for_user(ctx.user_id) is not None
+    active = sandbox is not None and sandbox.get_active_for_user(sandbox_owner(ctx.user_id, ctx.tenant_id)) is not None
     lines.append(f"- **我的沙箱**：{'活跃' if active else '未运行'}")
 
     channel_mgr = get_global_channel_manager()

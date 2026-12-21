@@ -306,15 +306,25 @@ async def mcp_authorization(monkeypatch, fake_mcp_server):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr("agent_platform.db.connection.get_session_factory", lambda: factory)
 
+    import httpx
+
+    from agent_platform.tools.mcp.config import server_config
+
+    # The server is a local test double. Production uses the public-address transport.
+    monkeypatch.setattr("agent_platform.tools.web.ssrf.PinnedAsyncTransport", httpx.AsyncHTTPTransport)
+
     async def register(server_id):
         uid, tid = uuid.uuid4(), uuid.uuid4()
         async with factory() as db:
             db.add_all([Tenant(id=tid, name="MCP test", slug=str(tid)),
                         User(id=uid, tenant_id=tid, username=str(uid), email=f"{uid}@test.invalid", password_hash="unused"),
                         TenantMembership(user_id=uid, tenant_id=tid),
-                        MCPServer(id=server_id, tenant_id=tid, name="test", transport_type="sse", url=fake_mcp_server)])
+                        MCPServer(visibility="tenant", tenant_owned=True, id=server_id, tenant_id=tid,
+                                  name="fake-weather", tool_prefix="wx_", timeout=10,
+                                  transport_type="sse", url=fake_mcp_server)])
             await db.commit()
-        return SimpleNamespace(user_id=uid, tenant_id=tid)
+            config = server_config(await db.get(MCPServer, server_id))
+        return SimpleNamespace(user_id=uid, tenant_id=tid, config=config)
 
     yield register
     await engine.dispose()
@@ -333,18 +343,7 @@ class TestExecutorMCPRouting:
     ):
         server_id = uuid.uuid4()
         scope = await mcp_authorization(server_id)
-        await mcp_manager.add_server(
-            server_id,
-            {
-                "name": "fake-weather",
-                "tenant_id": scope.tenant_id,
-                "transport_type": "sse",
-                "url": fake_mcp_server,
-                "headers": {},
-                "tool_prefix": "wx_",
-                "timeout": 10,
-            },
-        )
+        await mcp_manager.add_server(server_id, scope.config)
 
         registry = ToolRegistry()
         executor = ToolExecutor(
@@ -474,18 +473,7 @@ class TestLLMSeesMCPTools:
         """Full loop: LLM emits MCP tool_call -> executor -> MCP server -> LLM."""
         server_id = uuid.uuid4()
         scope = await mcp_authorization(server_id)
-        await mcp_manager.add_server(
-            server_id,
-            {
-                "name": "fake-weather",
-                "tenant_id": scope.tenant_id,
-                "transport_type": "sse",
-                "url": fake_mcp_server,
-                "headers": {},
-                "tool_prefix": "wx_",
-                "timeout": 10,
-            },
-        )
+        await mcp_manager.add_server(server_id, scope.config)
 
         from agent_platform.interface.routes.chat import _filter_tools_by_agent
 

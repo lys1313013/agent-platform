@@ -24,6 +24,8 @@ from agent_platform.db.models import (
 from agent_platform.memory import history, organization
 from agent_platform.memory.service import MemoryService, _merge_meta
 
+pytestmark = pytest.mark.usefixtures("memory_tenant_scope")
+
 
 @compiles(JSONB, "sqlite")
 def sqlite_jsonb(_type, _compiler, **_kwargs):
@@ -45,7 +47,7 @@ async def factory(tmp_path, monkeypatch):
 
 async def create(db, user, content="用户喜欢简洁中文回复", **kwargs):
     return await MemoryService.create_memory(
-        db, user, kwargs.pop("layer", "L2"), content, tenant_id=uuid4(), **kwargs
+        db, user, kwargs.pop("layer", "L2"), content,  **kwargs
     )
 
 
@@ -310,7 +312,7 @@ async def test_optimistic_update_cannot_silently_overwrite_concurrent_edit(facto
         assert (await db.get(Memory, key)).content == "winner"
 
 
-async def test_history_sources_only_link_owned_non_room_sessions(factory):
+async def test_history_sources_only_link_owned_non_room_sessions(factory, memory_tenant_scope):
     from agent_platform.interface.routes.memories import list_changes, memory_versions
 
     user = uuid4()
@@ -318,18 +320,18 @@ async def test_history_sources_only_link_owned_non_room_sessions(factory):
         owned, foreign, room = uuid4(), uuid4(), uuid4()
         db.add_all(
             [
-                Session(id=owned, user_id=user, title="来源", source="web"),
-                Session(id=foreign, user_id=uuid4(), title="秘密", source="web"),
-                Session(id=room, user_id=user, title="房间", source="room"),
+                Session(id=owned, tenant_id=memory_tenant_scope, user_id=user, title="来源", source="web"),
+                Session(id=foreign, tenant_id=memory_tenant_scope, user_id=uuid4(), title="秘密", source="web"),
+                Session(id=room, tenant_id=memory_tenant_scope, user_id=user, title="房间", source="room"),
             ]
         )
         row = await create(
             db, user, meta={"source_session": [str(owned), str(foreign), str(room), "invalid"]}
         )
         await db.commit()
-        result = await memory_versions(row.id, SimpleNamespace(id=user), db, offset=0)
+        result = await memory_versions(row.id, SimpleNamespace(id=user, tenant_id=memory_tenant_scope), db, offset=0)
         assert result["sources"] == [{"id": str(owned), "title": "来源"}]
-        changes = await list_changes(SimpleNamespace(id=user), db, offset=0)
+        changes = await list_changes(SimpleNamespace(id=user, tenant_id=memory_tenant_scope), db, offset=0)
         assert len(changes) == 1
         assert changes[0]["kind"] == "create"
 

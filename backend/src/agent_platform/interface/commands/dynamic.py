@@ -15,7 +15,7 @@ async def run_skill(ctx: CommandContext, skill_name: str, user_input: str | None
     """Expand a skill's content for display / direct use as context."""
     skill = await ctx.db.scalar(
         select(Skill).where(
-            Skill.user_id == UUID(ctx.user_id),
+            Skill.user_id == UUID(ctx.user_id), Skill.tenant_id == ctx.tenant_id,
             Skill.name == skill_name,
             Skill.is_active,
         )
@@ -44,11 +44,11 @@ def _make_handler(skill_name: str):
     return handler
 
 
-async def find_skill_command(db, user_id: str, name: str) -> Command | None:
+async def find_skill_command(db, user_id: str, name: str, tenant_id: UUID | None = None) -> Command | None:
     """Return a dynamic Command bound to the matching skill, if any."""
     skill = await db.scalar(
         select(Skill).where(
-            Skill.user_id == UUID(user_id),
+            Skill.user_id == UUID(user_id), Skill.tenant_id == tenant_id,
             Skill.name == name,
             Skill.is_active,
         )
@@ -65,10 +65,10 @@ async def find_skill_command(db, user_id: str, name: str) -> Command | None:
     )
 
 
-async def list_skill_names(db, user_id: str) -> list[str]:
+async def list_skill_names(db, user_id: str, tenant_id: UUID | None = None) -> list[str]:
     result = await db.execute(
         select(Skill.name).where(
-            Skill.user_id == UUID(user_id),
+            Skill.user_id == UUID(user_id), Skill.tenant_id == tenant_id,
             Skill.is_active,
         )
     )

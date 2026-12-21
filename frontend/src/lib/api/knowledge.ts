@@ -10,6 +10,7 @@ export interface KnowledgeBase {
   is_active: boolean;
   tenant_id: string;
   created_by: string;
+  tenant_owned?: boolean;
   visibility: 'tenant' | 'private';
   can_edit: boolean;
 }
@@ -63,7 +64,18 @@ export interface RetrievalResult {
   query_time_ms?: number;
 }
 
+export interface DatasetGrant {
+  dataset_id: string;
+  user_id: string;
+  tenant_id: string;
+}
+
 export const knowledgeApi = {
+  availableDatasets: () => request<string[]>('/admin/dataset-grants'),
+  grants: (tenantId: string) => request<DatasetGrant[]>(`/admin/tenants/${tenantId}/dataset-grants`),
+  assign: (data: DatasetGrant) => request<void>('/admin/dataset-grants', { method: 'POST', body: JSON.stringify(data) }),
+  revoke: (tenantId: string, datasetId: string) => request<void>(
+    `/admin/tenants/${tenantId}/dataset-grants/${encodeURIComponent(datasetId)}`, { method: 'DELETE' }),
   list() {
     return request<KnowledgeBase[]>('/admin/knowledge-bases');
   },
@@ -73,6 +85,7 @@ export const knowledgeApi = {
     dataset_id: string;
     description?: string;
     is_active?: boolean;
+    tenant_owned?: boolean;
     visibility?: 'tenant' | 'private';
   }) {
     return request<KnowledgeBase>('/admin/knowledge-bases', {
@@ -86,6 +99,7 @@ export const knowledgeApi = {
     dataset_id?: string;
     description?: string;
     is_active?: boolean;
+    tenant_owned?: boolean;
     visibility?: 'tenant' | 'private';
   }) {
     return request<KnowledgeBase>(`/admin/knowledge-bases/${id}`, {
@@ -138,6 +152,7 @@ export interface GraphKnowledgeBase {
   name: string;
   description: string | null;
   is_active: boolean;
+  tenant_owned?: boolean;
   visibility: 'tenant' | 'private';
   tenant_id: string;
   created_by: string;
@@ -240,6 +255,7 @@ export const graphKnowledgeApi = {
     name: string;
     description?: string;
     is_active?: boolean;
+    tenant_owned?: boolean;
     visibility?: 'tenant' | 'private';
   }) {
     return request<GraphKnowledgeBase>('/admin/graph-knowledge-bases', {
@@ -252,6 +268,7 @@ export const graphKnowledgeApi = {
     name?: string;
     description?: string;
     is_active?: boolean;
+    tenant_owned?: boolean;
     visibility?: 'tenant' | 'private';
   }) {
     return request<GraphKnowledgeBase>(`/admin/graph-knowledge-bases/${id}`, {

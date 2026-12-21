@@ -6,16 +6,18 @@ from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import structlog
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_platform.auth.permissions import audit
+from agent_platform.channels.access import notification_binding
 from agent_platform.core.execution_scope import (
     ExecutionAccessError,
     require_agent_tenant,
     require_execution_user,
 )
 from agent_platform.cron_jobs.expressions import normalize_cron
-from agent_platform.db.models import ChannelConfig, CronJob, LLMModel
+from agent_platform.db.models import CronJob, LLMModel, Tenant, TenantMembership, User
 from agent_platform.llm.catalog import available_models_query
 
 logger = structlog.get_logger()
@@ -25,17 +27,24 @@ class CronJobConflict(ValueError):
     pass
 
 
-async def validate_job_scope(db, tenant_id, user_id, agent_id, channel_id):
+async def validate_job_scope(db, tenant_id, user_id, agent_id, channel_id, binding_id=None) -> UUID | None:
     await require_execution_user(db, user_id, tenant_id)
     if agent_id is not None and await require_agent_tenant(db, user_id, agent_id) != tenant_id:
         raise ExecutionAccessError("智能体与任务所属租户不一致")
-    if channel_id is not None:
-        channel = await db.scalar(select(ChannelConfig.id).where(
-            ChannelConfig.id == channel_id, ChannelConfig.tenant_id == tenant_id,
-            ChannelConfig.status == "enabled",
-        ))
-        if channel is None:
-            raise ExecutionAccessError("通知渠道不可用或不属于任务租户")
+    if channel_id is None:
+        if binding_id is not None:
+            raise ExecutionAccessError("选择收件账号时必须指定通知渠道")
+        return None
+    return (await notification_binding(db, tenant_id, user_id, channel_id, binding_id, lock=True)).id
+
+
+async def check_schedule_quota(db: AsyncSession, tenant_id: UUID) -> None:
+    limit = await db.scalar(select(Tenant.active_job_limit).where(Tenant.id == tenant_id).with_for_update())
+    if limit is not None:
+        active = await db.scalar(select(func.count(CronJob.id)).where(
+            CronJob.tenant_id == tenant_id, CronJob.is_active))
+        if active >= limit:
+            raise CronJobConflict("当前租户已达到启用任务数量上限")
 
 
 async def validate_job_model(db: AsyncSession, tenant_id: UUID, model_id: UUID) -> None:
@@ -106,12 +115,13 @@ class CronJobService:
         request_id: UUID | None = None,
         allow_duplicate: bool = False,
         model_id: UUID | None = None,
+        channel_binding_id: UUID | None = None,
     ) -> CronJob:
         # 租户必须显式解析，禁止静默回退到默认租户（否则任务归错租户、管理页不可见）。
         tenant_id = await CronJobService._resolve_tenant(
             db, tenant_id, user_id, agent_id
         )
-        await validate_job_scope(db, tenant_id, user_id, agent_id, channel_id)
+        recipient = await validate_job_scope(db, tenant_id, user_id, agent_id, channel_id, channel_binding_id)
         if model_id is not None:
             await validate_job_model(db, tenant_id, model_id)
         if cron_expr:
@@ -124,7 +134,7 @@ class CronJobService:
         values = {"tenant_id": tenant_id, "user_id": user_id, "agent_id": agent_id, "name": name,
                   "message": message, "cron_expr": cron_expr, "run_at": run_at,
                   "task_config": task_config, "channel_id": channel_id, "is_active": is_active,
-                  "model_id": model_id}
+                  "model_id": model_id, "channel_binding_id": recipient}
         # Serialize submissions by owner, including concurrent retries with different names.
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                          {"key": f"cron-create:{tenant_id}:{user_id}"})
@@ -149,10 +159,13 @@ class CronJobService:
                 return existing
         if matches and not allow_duplicate:
             raise CronJobConflict("已存在同名但配置不同的任务；请编辑已有任务，或确认需要并存")
+        if is_active:
+            await check_schedule_quota(db, tenant_id)
         job = CronJob(**values, **({"id": job_id} if job_id is not None else {}))
         db.add(job)
         await db.flush()
         await db.refresh(job)
+        audit(db, user_id, tenant_id, "cron.create", job.id, is_active=job.is_active)
         logger.info("cron_job_created", job_id=str(job.id), name=name)
         return job
 
@@ -190,6 +203,7 @@ class CronJobService:
         clear_channel: bool = False,
         model_id: UUID | None = None,
         clear_model: bool = False,
+        channel_binding_id: UUID | None = None,
         *,
         actor_user_id: UUID,
     ) -> CronJob | None:
@@ -197,9 +211,20 @@ class CronJobService:
         if not job:
             return None
 
-        await validate_job_scope(db, job.tenant_id, job.user_id,
-                                 agent_id if agent_id is not None else job.agent_id,
-                                 None if clear_channel else (channel_id if channel_id is not None else job.channel_id))
+        target_channel = None if clear_channel else (channel_id or job.channel_id)
+        recipient = channel_binding_id
+        if not clear_channel and target_channel == job.channel_id and recipient is None:
+            recipient = job.channel_binding_id
+        # Pausing must remain possible even if a notification binding was revoked.
+        pause_only = is_active is False and not any((agent_id, channel_id, recipient != job.channel_binding_id,
+            name, message, cron_expr, run_at, task_config, model_id, clear_model, clear_channel))
+        if not pause_only:
+            job.channel_binding_id = await validate_job_scope(
+                db, job.tenant_id, job.user_id, agent_id or job.agent_id, target_channel, recipient)
+        if is_active and job.is_suspended:
+            raise CronJobConflict("该任务已由租户管理员暂停")
+        if is_active and not job.is_active:
+            await check_schedule_quota(db, job.tenant_id)
         if model_id is not None and not clear_model:
             await validate_job_model(db, job.tenant_id, model_id)
         if cron_expr is not None:
@@ -234,6 +259,7 @@ class CronJobService:
 
         await db.flush()
         await db.refresh(job)
+        audit(db, actor_user_id, job.tenant_id, "cron.update", job.id, is_active=job.is_active)
         logger.info("cron_job_updated", job_id=str(job.id))
         return job
 
@@ -248,6 +274,7 @@ class CronJobService:
         job = await CronJobService.get_job(db, job_id, tenant_id, actor_user_id=actor_user_id, lock=True)
         if not job:
             return False
+        audit(db, actor_user_id, job.tenant_id, "cron.delete", job.id)
         await db.delete(job)
         await db.flush()
         logger.info("cron_job_deleted", job_id=str(job.id))
@@ -271,6 +298,10 @@ class CronJobService:
     ) -> list[CronJob]:
         """Get all active jobs across all users (for scheduler)."""
         result = await db.execute(
-            select(CronJob).where(CronJob.is_active)
+            select(CronJob).join(Tenant, Tenant.id == CronJob.tenant_id)
+            .join(User, User.id == CronJob.user_id)
+            .join(TenantMembership, (TenantMembership.tenant_id == Tenant.id)
+                  & (TenantMembership.user_id == User.id))
+            .where(CronJob.is_active, User.is_active, Tenant.is_active)
         )
         return list(result.scalars().all())

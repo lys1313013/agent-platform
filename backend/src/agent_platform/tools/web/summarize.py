@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from agent_platform.db.connection import get_session_factory
 from agent_platform.db.models import LLMModel
 from agent_platform.llm import LLMMessage, create_provider
+from agent_platform.llm.catalog import available_model_filter
 
 logger = structlog.get_logger()
 
@@ -36,7 +37,7 @@ async def summarize_content(text: str, max_chars: int, tenant_id: UUID) -> str |
             result = await db.execute(
                 select(LLMModel)
                 .options(selectinload(LLMModel.provider))
-                .where(LLMModel.is_default, LLMModel.is_active, LLMModel.tenant_id == tenant_id)
+                .where(LLMModel.is_default, available_model_filter(tenant_id))
                 .limit(1)
             )
             model = result.scalar_one_or_none()
@@ -46,6 +47,7 @@ async def summarize_content(text: str, max_chars: int, tenant_id: UUID) -> str |
             return None
 
         provider = create_provider(
+            tenant_id=tenant_id,
             provider=model.provider.provider_type,
             model=model.model_name,
             base_url=model.provider.base_url,

@@ -142,7 +142,7 @@ async def test_failed_attempt_keeps_claim(claims_pair):
 async def test_manual_execution_bypasses_automatic_claim():
     claims = AsyncMock()
     claims.claim.side_effect = AssertionError("manual runs must not claim")
-    job = SimpleNamespace(id=uuid4(), is_active=False)
+    job = SimpleNamespace(id=uuid4(), is_active=False, is_suspended=False)
     scheduler = scheduler_with_job(job, claims)
     await scheduler.run_now(job.id)
     scheduler._execute_job.assert_awaited_once()

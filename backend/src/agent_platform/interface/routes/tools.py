@@ -6,7 +6,9 @@ from fastapi import APIRouter, Request
 from sqlalchemy import select
 
 from agent_platform.auth.dependencies import CurrentUser, DbSession
-from agent_platform.db.models import MCPServer
+from agent_platform.auth.permissions import visible_filter
+from agent_platform.core.execution_scope import bind_execution_scope
+from agent_platform.db.models import MCPServer, RemoteTool
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
 
@@ -107,9 +109,11 @@ async def list_tools(
     mcp_manager = getattr(request.app.state, "mcp_manager", None)
     if mcp_manager:
         allowed_servers = set((await db.scalars(select(MCPServer.id).where(
-            MCPServer.tenant_id == _user.tenant_id, MCPServer.is_active,
+            visible_filter(MCPServer, _user.id, _user.tenant_id), MCPServer.is_active,
         ))).all())
-        for server_id, full_name, tool_info in mcp_manager.iter_tools(_user.tenant_id):
+        with bind_execution_scope(_user.id, _user.tenant_id):
+            available_tools = list(mcp_manager.iter_tools(_user.tenant_id))
+        for server_id, full_name, tool_info in available_tools:
             if server_id not in allowed_servers:
                 continue
             # Determine server name from prefix
@@ -127,12 +131,12 @@ async def list_tools(
 
     # Add remote tools owned by the caller's tenant
     if remote_manager:
-        remote_tools = (
-            remote_manager.list_all_tools()
-            if _user.role == "superadmin"
-            else remote_manager.list_for_tenant(_user.tenant_id)
-        )
-        for name, config in remote_tools:
+        allowed_tools = set((await db.scalars(select(RemoteTool.id).where(
+            visible_filter(RemoteTool, _user.id, _user.tenant_id), RemoteTool.is_active,
+        ))).all())
+        for name, config in remote_manager.list_for_tenant(_user.tenant_id, _user.id):
+            if config.id not in allowed_tools:
+                continue
             result.append({
                 "name": name,
                 "description": config.description,

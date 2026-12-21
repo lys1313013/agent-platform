@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -26,7 +25,7 @@ async def test_overview_combines_cards_and_buckets_and_scopes_tenant(db_session)
     from agent_platform.db.models import LLMCallLog, ToolCallLog
     first = datetime(2026, 1, 1, tzinfo=UTC)
     tenant = uuid4()
-    user = SimpleNamespace(role="admin", tenant_id=tenant)
+    user = obs.ObservationScope(uuid4(), tenant, True)
     for tid, status in ((tenant, "success"), (tenant, "failed"), (uuid4(), "success")):
         db_session.add(LLMCallLog(tenant_id=tid, model="test", provider="test", final_status=status,
                                   ttft_ms=9, duration_ms=10, prompt_tokens=20, total_tokens=30,

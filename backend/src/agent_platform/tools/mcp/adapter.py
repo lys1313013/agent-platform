@@ -186,16 +186,25 @@ class MCPServerConnection:
         url = self.config["url"]
         headers = self.config.get("headers") or None
         timeout = float(self.config.get("timeout", 60))
+        options = {}
+        if self.config.get("public_only"):
+            from agent_platform.tools.web.ssrf import PinnedAsyncTransport
+
+            def client_factory(**kwargs):
+                return httpx.AsyncClient(
+                    transport=PinnedAsyncTransport(), trust_env=False, follow_redirects=False, **kwargs,
+                )
+            options["httpx_client_factory"] = client_factory
         if self.config["transport_type"] == "sse":
             from mcp.client.sse import sse_client
 
             return sse_client(
-                url=url, headers=headers, timeout=timeout, sse_read_timeout=timeout
+                url=url, headers=headers, timeout=timeout, sse_read_timeout=timeout, **options
             )
         if self.config["transport_type"] == "streamable-http":
             from mcp.client.streamable_http import streamablehttp_client
 
-            return streamablehttp_client(url=url, headers=headers, timeout=timeout)
+            return streamablehttp_client(url=url, headers=headers, timeout=timeout, **options)
         raise ValueError(f"Unknown transport type: {self.config['transport_type']}")
 
     async def disconnect(self) -> None:

@@ -1,10 +1,10 @@
-"""Remote tools management routes — admin only."""
+"""Remote tools management routes for personal and tenant-owned resources."""
 
 from __future__ import annotations
 
 import re
-from typing import Annotated
-from uuid import UUID
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -12,10 +12,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.auth.dependencies import AdminUser
+from agent_platform.auth.dependencies import CurrentUser
+from agent_platform.auth.permissions import (
+    can_manage,
+    check_creation,
+    is_tenant_admin,
+    management_condition,
+    require_operational,
+    visible_filter,
+)
 from agent_platform.core.credentials import encrypt_fields, merge_masked_fields
 from agent_platform.db.connection import get_db
-from agent_platform.db.models import Agent, RemoteTool, User
+from agent_platform.db.models import Agent, RemoteTool
+from agent_platform.tools.access import validate_connection_url
 from agent_platform.tools.builtin import BUILTIN_TOOL_NAMES
 from agent_platform.tools.remote.manager import RemoteToolConfig
 
@@ -28,17 +37,16 @@ VALID_AUTH_TYPES = {"none", "bearer", "api_key", "basic", "custom_header"}
 NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 
-def _tenant_filter(user: User) -> list:
-    """Superadmins manage every tenant; tenant admins only their own tools."""
-    if user.role == "superadmin":
-        return []
-    return [RemoteTool.tenant_id == user.tenant_id]
+def _prefix(tool_id: UUID) -> str:
+    return f"r{tool_id.hex[:12]}_"
 
 
 # ---- Schemas ----
 
 
 class RemoteToolCreate(BaseModel):
+    visibility: Literal["private", "tenant"] = "private"
+    tenant_owned: bool = False
     name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     label: str = Field(..., min_length=1, max_length=128)
     description: str = Field(..., min_length=1, max_length=1024)
@@ -56,6 +64,7 @@ class RemoteToolCreate(BaseModel):
 
 
 class RemoteToolUpdate(BaseModel):
+    visibility: Literal["private", "tenant"] | None = None
     name: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     label: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, min_length=1, max_length=1024)
@@ -73,6 +82,10 @@ class RemoteToolUpdate(BaseModel):
 
 
 class RemoteToolOut(BaseModel):
+    configured_name: str | None = None
+    can_edit: bool = False
+    tenant_owned: bool = False
+    visibility: str = "private"
     id: UUID
     name: str
     label: str
@@ -124,22 +137,24 @@ def _mask_auth_config(auth_config: dict | None) -> dict | None:
     return masked
 
 
-def _tool_to_dict(tool: RemoteTool) -> dict:
+def _tool_to_dict(tool: RemoteTool, *, editable: bool = True) -> dict:
     """Convert RemoteTool model to response dict."""
     return {
         "id": tool.id,
+        "configured_name": tool.configured_name or tool.name,
+        "visibility": tool.visibility, "tenant_owned": tool.tenant_owned, "can_edit": editable,
         "name": tool.name,
         "label": tool.label,
         "description": tool.description,
         "method": tool.method,
-        "url_template": tool.url_template,
+        "url_template": tool.url_template if editable else "",
         "parameters_schema": tool.parameters_schema or {},
-        "headers": _mask_auth_config(tool.headers),
-        "auth_type": tool.auth_type,
-        "auth_config_masked": _mask_auth_config(tool.auth_config),
-        "query_params": tool.query_params,
-        "body_template": tool.body_template,
-        "response_extract": tool.response_extract,
+        "headers": _mask_auth_config(tool.headers) if editable else None,
+        "auth_type": tool.auth_type if editable else "none",
+        "auth_config_masked": _mask_auth_config(tool.auth_config) if editable else None,
+        "query_params": tool.query_params if editable else None,
+        "body_template": tool.body_template if editable else None,
+        "response_extract": tool.response_extract if editable else None,
         "timeout": tool.timeout,
         "is_active": tool.is_active,
         "created_at": tool.created_at.isoformat() if tool.created_at else "",
@@ -175,30 +190,36 @@ async def _check_name_conflict(
 
 @router.get("", response_model=list[RemoteToolOut])
 async def list_remote_tools(
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
     """List the caller's remote tools."""
     result = await db.execute(
-        select(RemoteTool).where(*_tenant_filter(user)).order_by(RemoteTool.created_at)
+        select(RemoteTool).where(visible_filter(RemoteTool, user.id, user.tenant_id)).order_by(RemoteTool.created_at)
     )
     tools = result.scalars().all()
-    return [_tool_to_dict(t) for t in tools]
+    admin = await is_tenant_admin(db, user.id, user.tenant_id)
+    return [_tool_to_dict(t, editable=can_manage(t, user.id, user.tenant_id, admin)) for t in tools]
 
 
 @router.post("", response_model=RemoteToolOut, status_code=201)
 async def create_remote_tool(
     req: RemoteToolCreate,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Create a new remote tool owned by the caller's tenant."""
-    await _check_name_conflict(db, req.name, request, user.tenant_id)
+    await check_creation(db, user, req.tenant_owned, req.visibility)
+    await validate_connection_url(req.url_template)
+    tool_id = uuid4()
+    name = _prefix(tool_id) + req.name[:50]
+    await _check_name_conflict(db, name, request, user.tenant_id)
 
     tool = RemoteTool(
         tenant_id=user.tenant_id,
-        name=req.name,
+        id=tool_id, created_by=user.id, tenant_owned=req.tenant_owned, visibility=req.visibility,
+        name=name, configured_name=req.name,
         label=req.label,
         description=req.description,
         method=req.method,
@@ -229,12 +250,12 @@ async def create_remote_tool(
 @router.get("/{tool_id}", response_model=RemoteToolOut)
 async def get_remote_tool(
     tool_id: UUID,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Get a specific remote tool."""
     result = await db.execute(
-        select(RemoteTool).where(RemoteTool.id == tool_id, *_tenant_filter(user))
+        select(RemoteTool).where(RemoteTool.id == tool_id, management_condition(RemoteTool, user.id, user.tenant_id))
     )
     tool = result.scalar_one_or_none()
     if not tool:
@@ -247,27 +268,33 @@ async def update_remote_tool(
     tool_id: UUID,
     req: RemoteToolUpdate,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Update a remote tool configuration."""
     result = await db.execute(
-        select(RemoteTool).where(RemoteTool.id == tool_id, *_tenant_filter(user))
+        select(RemoteTool).where(RemoteTool.id == tool_id, management_condition(RemoteTool, user.id, user.tenant_id))
     )
     tool = result.scalar_one_or_none()
     if not tool:
         raise HTTPException(status_code=404, detail="远程工具不存在")
 
+    require_operational(tool)
     old_name = tool.name
     old_auth_type = tool.auth_type
 
-    # Check name conflict if name changed
-    if req.name is not None and req.name != old_name:
-        await _check_name_conflict(db, req.name, request, tool.tenant_id, exclude_id=tool_id)
-
-    # Apply updates
+    if req.visibility is not None:
+        await check_creation(db, user, tool.tenant_owned, req.visibility)
+        tool.visibility = req.visibility
     if req.name is not None:
-        tool.name = req.name
+        name = req.name
+        if tool.created_by is not None:
+            if name != old_name:
+                tool.configured_name = name
+                name = _prefix(tool.id) + name[:50]
+        if name != old_name:
+            await _check_name_conflict(db, name, request, tool.tenant_id, exclude_id=tool_id)
+            tool.name = name
     if req.label is not None:
         tool.label = req.label
     if req.description is not None:
@@ -275,6 +302,7 @@ async def update_remote_tool(
     if req.method is not None:
         tool.method = req.method
     if req.url_template is not None:
+        await validate_connection_url(req.url_template)
         tool.url_template = req.url_template
     if req.parameters_schema is not None:
         tool.parameters_schema = req.parameters_schema
@@ -300,9 +328,14 @@ async def update_remote_tool(
 
     # Cascade: if name changed, update agent references
     if tool.name != old_name:
-        agent_result = await db.execute(select(Agent))
+        agent_result = await db.execute(select(Agent).where(
+            Agent.tenant_id == tool.tenant_id, Agent.enabled_tools.contains([old_name]),
+        ).with_for_update())
+        admin = await is_tenant_admin(db, user.id, user.tenant_id)
         agents = agent_result.scalars().all()
         for agent in agents:
+            if not can_manage(agent, user.id, user.tenant_id, admin):
+                raise HTTPException(409, "该工具已被其他智能体引用，无法改名")
             if agent.enabled_tools and old_name in agent.enabled_tools:
                 agent.enabled_tools = [
                     tool.name if t == old_name else t
@@ -329,12 +362,12 @@ async def update_remote_tool(
 async def delete_remote_tool(
     tool_id: UUID,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Delete a remote tool."""
     result = await db.execute(
-        select(RemoteTool).where(RemoteTool.id == tool_id, *_tenant_filter(user))
+        select(RemoteTool).where(RemoteTool.id == tool_id, management_condition(RemoteTool, user.id, user.tenant_id))
     )
     tool = result.scalar_one_or_none()
     if not tool:
@@ -356,17 +389,18 @@ async def delete_remote_tool(
 async def toggle_remote_tool(
     tool_id: UUID,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Toggle a remote tool's active status."""
     result = await db.execute(
-        select(RemoteTool).where(RemoteTool.id == tool_id, *_tenant_filter(user))
+        select(RemoteTool).where(RemoteTool.id == tool_id, management_condition(RemoteTool, user.id, user.tenant_id))
     )
     tool = result.scalar_one_or_none()
     if not tool:
         raise HTTPException(status_code=404, detail="远程工具不存在")
 
+    require_operational(tool)
     tool.is_active = not tool.is_active
     await db.flush()
     await db.refresh(tool)
@@ -385,12 +419,12 @@ async def test_remote_tool(
     tool_id: UUID,
     req: RemoteToolTestRequest,
     request: Request,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Test a remote tool by sending an actual HTTP request."""
     result = await db.execute(
-        select(RemoteTool).where(RemoteTool.id == tool_id, *_tenant_filter(user))
+        select(RemoteTool).where(RemoteTool.id == tool_id, management_condition(RemoteTool, user.id, user.tenant_id))
     )
     tool = result.scalar_one_or_none()
     if not tool:
@@ -402,6 +436,7 @@ async def test_remote_tool(
 
     config = RemoteToolConfig.from_db(tool)
 
+    require_operational(tool)
     executor = None
     try:
         from agent_platform.tools.remote.executor import RemoteToolExecutor

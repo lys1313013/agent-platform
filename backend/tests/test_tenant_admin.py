@@ -1,6 +1,7 @@
 """Super administrator and tenant-management tests."""
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -19,9 +20,15 @@ from agent_platform.interface.routes.users import UserAdminCreate, UserAdminUpda
 
 
 @pytest.mark.asyncio
-async def test_superadmin_satisfies_admin_and_superadmin_dependencies() -> None:
-    user = SimpleNamespace(role="superadmin")
-    assert await require_admin(user) is user
+async def test_platform_role_does_not_grant_tenant_admin() -> None:
+    user = SimpleNamespace(role="superadmin", id=uuid4(), tenant_id=uuid4())
+    db = AsyncMock()
+    db.scalar.return_value = "member"
+    with pytest.raises(HTTPException) as exc:
+        await require_admin(user, db)
+    assert exc.value.status_code == 403
+    db.scalar.return_value = "admin"
+    assert await require_admin(user, db) is user
     assert await require_superadmin(user) is user
 
 
@@ -44,9 +51,11 @@ def test_tenant_and_user_schema_role_limits() -> None:
         username="alice",
         email="alice@example.com",
         password="password123",
-        role="admin",
+        role="user",
         tenant_ids=["00000000-0000-0000-0000-000000000001"],
-    ).role == "admin"
+    ).role == "user"
+    with pytest.raises(ValidationError):
+        UserAdminUpdate(role="admin")
     assert UserAdminUpdate(role="superadmin").role == "superadmin"
     with pytest.raises(ValidationError):
         UserAdminUpdate(role="owner")

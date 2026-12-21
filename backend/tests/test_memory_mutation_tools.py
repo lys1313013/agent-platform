@@ -25,6 +25,8 @@ from agent_platform.tools.builtin import register_builtin_tools
 from agent_platform.tools.executor import ToolResult
 from agent_platform.tools.registry import ToolRegistry
 
+pytestmark = pytest.mark.usefixtures("memory_tenant_scope")
+
 
 @compiles(JSONB, "sqlite")
 def sqlite_jsonb(_type, _compiler, **_kwargs):
@@ -53,7 +55,7 @@ async def seed(factory, *, shared=False):
         db.add(session)
         memory = await MemoryService.create_memory(
             db, user, "L1", "用户（山哥）是一名智能体平台开发者。",
-            agent_id=None if shared else agent, meta={"tags": ["职业"]}, tenant_id=uuid4(),
+            agent_id=None if shared else agent, meta={"tags": ["职业"]},
         )
         await db.commit()
     return user, agent, session.id, memory
@@ -116,7 +118,7 @@ async def test_child_context_takes_precedence_over_parent_session(factory):
     user, _agent, session, parent = await seed(factory)
     child = uuid4()
     async with factory() as db:
-        memory = await MemoryService.create_memory(db, user, "L2", "child fact", agent_id=child, tenant_id=uuid4())
+        memory = await MemoryService.create_memory(db, user, "L2", "child fact", agent_id=child)
         await db.commit()
     token = current_agent_id.set(str(child))
     try:

@@ -15,6 +15,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from agent_platform.db.models import Memory, MemoryChange, MemoryVersion
 from agent_platform.db.sanitize import sanitize_pg_text
+from agent_platform.memory.scope import memory_tenant, same_tenant
 
 
 def timestamp(value) -> str | None:
@@ -117,7 +118,7 @@ async def locked_memories(db, user_id: UUID, states: dict) -> dict[str, Memory]:
     await lock_scopes(db, user_id, [(s.get("agent_id"), s["layer"]) for s in states.values()])
     rows = await db.scalars(
         select(Memory)
-        .where(Memory.user_id == user_id, Memory.id.in_([UUID(key) for key in states]))
+        .where(Memory.user_id == user_id, Memory.tenant_id == memory_tenant(), Memory.id.in_([UUID(key) for key in states]))
         .order_by(Memory.id)
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -145,7 +146,7 @@ async def undo(db, user_id: UUID, change_id: UUID) -> MemoryChange:
         .where(MemoryChange.id == change_id, MemoryChange.user_id == user_id)
         .with_for_update()
     )
-    if change is None:
+    if change is None or not same_tenant(change.before) or not same_tenant(change.after):
         raise HTTPException(404, "修改记录不存在")
     if change.undone_by:
         return await db.scalar(
@@ -206,11 +207,12 @@ async def restore(
             MemoryVersion.memory_id == memory_id,
             MemoryVersion.user_id == user_id,
             MemoryVersion.version == version,
+            MemoryVersion.snapshot["tenant_id"].as_string() == str(memory_tenant()),
         )
     )
     if not version_row or not version_row.snapshot.get("exists", True):
         raise HTTPException(404, "可恢复的记忆版本不存在")
-    row = await db.scalar(select(Memory).where(Memory.id == memory_id, Memory.user_id == user_id))
+    row = await db.scalar(select(Memory).where(Memory.id == memory_id, Memory.user_id == user_id, Memory.tenant_id == memory_tenant()))
     if row is None:
         raise HTTPException(409, "记忆已合并或删除，请从修改记录撤销对应操作")
     target = version_row.snapshot

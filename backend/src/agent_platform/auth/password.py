@@ -43,10 +43,15 @@ async def async_verify_password(password: str, hashed: str) -> bool:
 
 async def replace_password(db, user, password: str) -> None:
     """Call with the user row locked so reset and refresh serialize."""
+    user.password_hash = await async_hash_password(password)
+    await revoke_login_sessions(db, user)
+
+
+async def revoke_login_sessions(db, user) -> None:
+    """Invalidate all login sessions while holding the account row lock."""
     from sqlalchemy import delete
 
     from agent_platform.db import RefreshToken
 
-    user.password_hash = await async_hash_password(password)
     user.credential_version += 1
     await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))

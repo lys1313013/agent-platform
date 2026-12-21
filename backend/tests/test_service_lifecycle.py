@@ -229,7 +229,7 @@ async def test_cancellation_during_shutdown_does_not_skip_remaining_resources(se
 
 async def test_mcp_start_does_not_swallow_application_cancellation():
     entered = asyncio.Event()
-    server = SimpleNamespace(id=uuid4(), name="test", tenant_id=uuid4(), transport_type="sse", url="http://invalid", headers=None, tool_prefix="", timeout=1)
+    server = SimpleNamespace(id=uuid4(), name="test", tenant_id=uuid4(), created_by=None, tenant_owned=True, visibility="tenant", transport_type="sse", url="http://invalid", headers=None, tool_prefix="", timeout=1)
     db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [server]))))
 
     @asynccontextmanager

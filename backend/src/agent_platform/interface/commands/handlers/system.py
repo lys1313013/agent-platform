@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 
+from agent_platform.auth.permissions import tenant_role
 from agent_platform.db import Session
 from agent_platform.db.models import Memory
 
@@ -16,8 +17,8 @@ from ..registry import command, registry
 
 @command("help", group="帮助", desc="显示命令帮助摘要，按分组列出")
 async def cmd_help(ctx: CommandContext) -> CommandResult:
-    cmds = registry.list_for(ctx.user)
-    dyn = await dynamic_commands(ctx.db, ctx.user_id)
+    cmds = await registry.list_for(ctx.db, ctx.user, ctx.tenant_id)
+    dyn = await dynamic_commands(ctx.db, ctx.user_id, ctx.tenant_id)
     known = {c.name for c in cmds}
     cmds = [*cmds, *[d for d in dyn if d.name not in known]]
 
@@ -43,8 +44,8 @@ async def cmd_help(ctx: CommandContext) -> CommandResult:
 
 @command("commands", group="帮助", desc="列出全部可用命令（含动态生成的技能命令）")
 async def cmd_commands(ctx: CommandContext) -> CommandResult:
-    cmds = registry.list_for(ctx.user)
-    dyn = await dynamic_commands(ctx.db, ctx.user_id)
+    cmds = await registry.list_for(ctx.db, ctx.user, ctx.tenant_id)
+    dyn = await dynamic_commands(ctx.db, ctx.user_id, ctx.tenant_id)
     known = {c.name for c in cmds}
     cmds = [*cmds, *[d for d in dyn if d.name not in known]]
 
@@ -65,13 +66,13 @@ async def cmd_whoami(ctx: CommandContext) -> CommandResult:
         select(func.count(Session.id)).where(Session.user_id == uid)
     )
     memory_count = await ctx.db.scalar(
-        select(func.count(Memory.id)).where(Memory.user_id == uid)
+        select(func.count(Memory.id)).where(Memory.user_id == uid, Memory.tenant_id == ctx.tenant_id)
     )
     return CommandResult(
         content=(
             f"**当前用户**：{ctx.user.username}\n"
             f"**用户 ID**：`{ctx.user_id}`\n"
-            f"**角色**：{ctx.user.role}\n"
+            f"**角色**：{await tenant_role(ctx.db, uid, ctx.tenant_id)}\n"
             f"**租户 ID**：`{ctx.tenant_id}`\n"
             f"**会话数**：{session_count or 0}\n"
             f"**长期记忆数**：{memory_count or 0}"

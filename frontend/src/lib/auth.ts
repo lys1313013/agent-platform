@@ -51,13 +51,6 @@ export function decodeJwtPayload(token: string): { role?: string; sub?: string }
   }
 }
 
-export function getUserRole(): string | null {
-  const token = localStorage.getItem(ACCESS_KEY);
-  if (!token) return null;
-  const payload = decodeJwtPayload(token);
-  return payload?.role ?? null;
-}
-
 export function getUserId(): string | null {
   const token = localStorage.getItem(ACCESS_KEY);
   if (!token) return null;

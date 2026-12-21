@@ -2,7 +2,7 @@ import { request, queryString } from './transport';
 
 // ---- Analytics ----
 
-export type AnalyticsScope = 'mine' | 'global';
+export type AnalyticsScope = 'mine' | 'tenant' | 'global';
 
 export interface AnalyticsSummary {
   sessions: number;

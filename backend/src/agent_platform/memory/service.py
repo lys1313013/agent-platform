@@ -15,10 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent_platform.core.execution_scope import (
     bind_execution_scope,
     resolve_background_tenant,
-    resolve_execution_tenant,
 )
-from agent_platform.db.models import DEFAULT_TENANT_ID, Memory
+from agent_platform.db.models import Memory
+from agent_platform.llm.catalog import available_model_filter
 from agent_platform.memory.history import record_change, snapshot
+from agent_platform.memory.scope import memory_tenant
 
 logger = structlog.get_logger()
 
@@ -55,9 +56,8 @@ def _merge_meta(old: dict, new: dict) -> dict:
 
 
 async def resolve_tenant_id(db: AsyncSession, user_id: UUID) -> UUID:
-    """查询用户所属租户;用户不存在时回退默认租户(与历史数据回填策略一致)。"""
-    tenant_id = await resolve_execution_tenant(db, user_id)
-    return tenant_id if tenant_id is not None else DEFAULT_TENANT_ID
+    """Return the tenant pinned by the authorized caller."""
+    return memory_tenant()
 
 
 async def create_default_provider_for_user(user_id: UUID, temperature: float | None = None):
@@ -76,14 +76,11 @@ async def create_default_provider_for_user(user_id: UUID, temperature: float | N
 
     factory = get_session_factory()
     async with factory() as db:
-        tenant_id = await resolve_execution_tenant(db, user_id)
-        if tenant_id is None:
-            logger.warning("用户不存在,无法解析默认模型", user_id=str(user_id))
-            return None
+        tenant_id = memory_tenant()
         result = await db.execute(
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
-            .where(LLMModel.is_default, LLMModel.is_active, LLMModel.tenant_id == tenant_id)
+            .where(LLMModel.is_default, available_model_filter(tenant_id))
             .limit(1)
         )
         model = result.scalar_one_or_none()
@@ -93,6 +90,7 @@ async def create_default_provider_for_user(user_id: UUID, temperature: float | N
         return None
 
     return create_provider(
+        tenant_id=tenant_id, user_id=user_id,
         provider=model.provider.provider_type,
         model=model.model_name,
         base_url=model.provider.base_url,
@@ -103,10 +101,11 @@ async def create_default_provider_for_user(user_id: UUID, temperature: float | N
     )
 
 
-def memory_scope(model, agent_id: UUID | None, include_shared: bool = False):
+def memory_scope(model, agent_id: UUID | None, include_shared: bool = False, *, tenant_id: UUID | None = None):
     """Scope is orthogonal to L1/L2/L3; never includes another agent's records."""
     exact = model.agent_id == agent_id
-    return or_(model.agent_id.is_(None), exact) if include_shared else exact
+    agents = or_(model.agent_id.is_(None), exact) if include_shared else exact
+    return (model.tenant_id == memory_tenant(tenant_id)) & agents
 
 
 class MemoryService:
@@ -164,7 +163,7 @@ class MemoryService:
     ) -> Memory | None:
         """Get a single memory by ID with ownership check."""
         result = await db.execute(
-            select(Memory).where(Memory.id == memory_id, Memory.user_id == user_id)
+            select(Memory).where(Memory.id == memory_id, Memory.user_id == user_id, Memory.tenant_id == memory_tenant())
         )
         return result.scalar_one_or_none()
 
@@ -183,7 +182,7 @@ class MemoryService:
         memory = Memory(
             user_id=user_id,
             agent_id=agent_id,
-            tenant_id=tenant_id or await resolve_tenant_id(db, user_id),
+            tenant_id=memory_tenant(tenant_id),
             layer=layer,
             content=content,
             search_vec=search_vec,
@@ -228,7 +227,7 @@ class MemoryService:
         search_vec = MemoryService._tokenize(content)
 
         existing = await MemoryService._find_top_similar(
-            db, user_id, layer, search_vec, threshold, agent_id=agent_id
+            db, user_id, layer, search_vec, threshold, agent_id=agent_id, tenant_id=tenant_id
         )
         if existing is not None:
             before = {str(existing.id): snapshot(existing)}
@@ -253,6 +252,7 @@ class MemoryService:
         search_vec: str,
         threshold: float,
         agent_id: UUID | None = None,
+        tenant_id: UUID | None = None,
     ) -> Memory | None:
         """Return the user's most similar memory in ``layer`` above ``threshold``, if any."""
         if not search_vec:
@@ -263,7 +263,7 @@ class MemoryService:
             .where(
                 Memory.user_id == user_id,
                 Memory.layer == layer,
-                memory_scope(Memory, agent_id),
+                memory_scope(Memory, agent_id, tenant_id=tenant_id),
                 Memory.search_vec.isnot(None),
                 func.similarity(Memory.search_vec, search_vec) > threshold,
             )
@@ -331,7 +331,7 @@ class MemoryService:
         if not memory_ids:
             return 0
         rows = list((await db.scalars(select(Memory).where(
-            Memory.user_id == user_id, Memory.id.in_(memory_ids)).order_by(Memory.id).with_for_update())).all())
+            Memory.user_id == user_id, Memory.tenant_id == memory_tenant(), Memory.id.in_(memory_ids)).order_by(Memory.id).with_for_update())).all())
         if rows:
             await record_change(db, user_id, "delete", {str(row.id): snapshot(row) for row in rows}, [], rows)
         return len(rows)

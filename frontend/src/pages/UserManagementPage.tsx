@@ -167,12 +167,12 @@ export default function UserManagementPage() {
       ),
     },
     {
-      title: '角色',
+      title: '平台角色',
       dataIndex: 'role',
       width: 120,
       render: (userRole: AdminUser['role']) => (
-        <Tag color={userRole === 'superadmin' ? 'purple' : userRole === 'admin' ? 'blue' : 'default'}>
-          {userRole === 'superadmin' ? '超级管理员' : userRole === 'admin' ? '管理员' : '用户'}
+        <Tag color={userRole === 'superadmin' ? 'purple' : 'default'}>
+          {userRole === 'superadmin' ? '超级管理员' : '普通账号'}
         </Tag>
       ),
     },
@@ -246,9 +246,9 @@ export default function UserManagementPage() {
               </div>
               <div>
                 <div className="text-xl font-semibold tabular-nums">
-                  {users.filter((user) => user.role !== 'user').length}
+                  {users.filter((user) => user.role === 'superadmin').length}
                 </div>
-                <Text type="secondary" className="text-xs">管理员</Text>
+                <Text type="secondary" className="text-xs">超级管理员</Text>
               </div>
             </div>
           </Card>
@@ -343,12 +343,11 @@ export default function UserManagementPage() {
               </Form.Item>
             </>
           )}
-          <Form.Item name="role" label="角色">
+          <Form.Item name="role" label="平台角色">
             <Select
               disabled={editingUser?.id === currentUserId}
               options={[
-                { value: 'user', label: '用户' },
-                { value: 'admin', label: '管理员' },
+                { value: 'user', label: '普通账号' },
                 { value: 'superadmin', label: '超级管理员' },
               ]}
             />

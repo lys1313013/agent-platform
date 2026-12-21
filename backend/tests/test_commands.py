@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_platform.auth.dependencies import get_current_user, get_execution_user
 from agent_platform.core.chat import load_conversation_history
+from agent_platform.core.execution_scope import bind_execution_scope
 from agent_platform.db import Session
 from agent_platform.db.models import (
     Agent,
@@ -118,7 +119,7 @@ async def test_api_commands_lists_builtin(command_user):
 async def test_api_commands_includes_dynamic_skill(command_user):
     client, db_session, user = command_user
     db_session.add(
-        Skill(user_id=user.id, name="my-custom-skill", is_active=True, category="general")
+        Skill(user_id=user.id, tenant_id=user.tenant_id, name="my-custom-skill", is_active=True, category="general")
     )
     await db_session.flush()
     resp = await client.get("/api/commands")
@@ -153,7 +154,7 @@ async def test_patch_session_agent_id(command_user):
         visibility="tenant",
         is_active=True,
     )
-    session = Session(user_id=user.id, title="s")
+    session = Session(user_id=user.id, tenant_id=user.tenant_id, title="s")
     db_session.add_all([agent, session])
     await db_session.flush()
 
@@ -251,10 +252,12 @@ async def admin_user(client: AsyncClient, db_session: AsyncSession):
         username="cmd-admin",
         email="cmd-admin@test.com",
         password_hash="fake",
-        role="admin",
+        role="user",
         is_active=True,
+        tenant_id=uuid4(),
     )
-    db_session.add(user)
+    db_session.add_all([user, Tenant(id=user.tenant_id, name="test", slug="test"),
+                        TenantMembership(user_id=user.id, tenant_id=user.tenant_id, role="admin")])
     await db_session.flush()
 
     async def override_current_user():
@@ -284,6 +287,7 @@ def make_ctx(db, user, session, raw):
         user_id=str(user.id),
         db=db,
         raw=raw,
+        execution_tenant_id=session.tenant_id,
         session_id=str(session.id),
         session=session,
     )
@@ -291,13 +295,14 @@ def make_ctx(db, user, session, raw):
 
 async def test_forget_keyword_deletes_matching_memory(command_user):
     _client, db, user = command_user
-    await MemoryService.create_memory(db, user.id, "L2", "我喜欢在早上工作")
-    await MemoryService.create_memory(db, user.id, "L2", "猫粮补货")
-    session = Session(user_id=user.id, title="s")
+    await MemoryService.create_memory(db, user.id, "L2", "我喜欢在早上工作", tenant_id=user.tenant_id)
+    await MemoryService.create_memory(db, user.id, "L2", "猫粮补货", tenant_id=user.tenant_id)
+    session = Session(user_id=user.id, tenant_id=user.tenant_id, title="s")
     db.add(session)
     await db.flush()
 
-    result = await dispatch(make_ctx(db, user, session, "/forget 早上"))
+    with bind_execution_scope(user.id, session.tenant_id):
+        result = await dispatch(make_ctx(db, user, session, "/forget 早上"))
     assert "已删除" in result.content
 
     remaining = (
@@ -310,12 +315,13 @@ async def test_forget_keyword_deletes_matching_memory(command_user):
 
 async def test_forget_by_uuid_still_works(command_user):
     _client, db, user = command_user
-    mem = await MemoryService.create_memory(db, user.id, "L2", "待删除的记忆")
-    session = Session(user_id=user.id, title="s")
+    mem = await MemoryService.create_memory(db, user.id, "L2", "待删除的记忆", tenant_id=user.tenant_id)
+    session = Session(user_id=user.id, tenant_id=user.tenant_id, title="s")
     db.add(session)
     await db.flush()
 
-    result = await dispatch(make_ctx(db, user, session, f"/forget {mem.id}"))
+    with bind_execution_scope(user.id, session.tenant_id):
+        result = await dispatch(make_ctx(db, user, session, f"/forget {mem.id}"))
     assert "已删除记忆" in result.content
     remaining = (
         await db.execute(select(Memory).where(Memory.user_id == user.id))
@@ -331,7 +337,7 @@ async def test_model_switch_sets_session_model(command_user):
     model = LLMModel(provider_id=provider.id, tenant_id=user.tenant_id, name="m1", model_name="m1", is_active=True)
     db.add(model)
     await db.flush()
-    session = Session(user_id=user.id, title="s")
+    session = Session(user_id=user.id, tenant_id=user.tenant_id, title="s")
     db.add(session)
     await db.flush()
 
@@ -347,7 +353,7 @@ async def test_model_switch_sets_session_model(command_user):
 
 async def test_export_returns_session_messages(command_user):
     _client, db, user = command_user
-    session = Session(user_id=user.id, title="s")
+    session = Session(user_id=user.id, tenant_id=user.tenant_id, title="s")
     db.add(session)
     await db.flush()
     db.add_all([
@@ -368,7 +374,7 @@ async def test_export_returns_session_messages(command_user):
 
 async def test_context_and_usage_commands(command_user):
     _client, db, user = command_user
-    session = Session(user_id=user.id, title="s")
+    session = Session(user_id=user.id, tenant_id=user.tenant_id, title="s")
     db.add(session)
     await db.flush()
     db.add(Message(session_id=session.id, user_id=user.id, role="user", content="hi"))
@@ -384,8 +390,8 @@ async def test_context_and_usage_commands(command_user):
 
 async def test_switch_and_resume_return_switch_session_id(command_user):
     _client, db, user = command_user
-    s1 = Session(user_id=user.id, title="one")
-    s2 = Session(user_id=user.id, title="two")
+    s1 = Session(user_id=user.id, tenant_id=user.tenant_id, title="one")
+    s2 = Session(user_id=user.id, tenant_id=user.tenant_id, title="two")
     db.add_all([s1, s2])
     await db.flush()
 

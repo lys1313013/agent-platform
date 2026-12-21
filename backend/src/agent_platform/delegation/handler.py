@@ -218,19 +218,20 @@ async def handle_delegate_task(
             workspace_slug = delegation.workspace_slug if delegation else None
             if not workspace_id:
                 parent_session_result = await db.execute(
-                    select(Session).where(Session.id == UUID(session_id))
+                    select(Session).where(Session.id == UUID(session_id), Session.user_id == UUID(user_id))
                 )
                 parent_session = parent_session_result.scalar_one_or_none()
                 if parent_session and parent_session.workspace_id:
                     workspace_id = parent_session.workspace_id
                     # Fetch slug for this workspace
-                    ws_obj = await WorkspaceService.get_workspace(db, workspace_id, UUID(user_id))
-                    if ws_obj:
-                        workspace_slug = ws_obj.slug
+                    ws_obj = await WorkspaceService.get_workspace(db, workspace_id, UUID(user_id), tenant_id=tenant_id)
+                    if not ws_obj:
+                        raise ValueError("工作区不属于执行租户")
+                    workspace_slug = ws_obj.slug
                 else:
                     # Fallback: create a dedicated per-session workspace
                     ws_name = (parent_session.title if parent_session else None) or "Delegation Session"
-                    ws = await WorkspaceService.create_workspace(db, UUID(user_id), ws_name)
+                    ws = await WorkspaceService.create_workspace(db, UUID(user_id), ws_name, tenant_id=tenant_id)
                     workspace_id = ws.id
                     workspace_slug = ws.slug
                     if parent_session:
@@ -371,7 +372,10 @@ def _build_child_tools(
     """Build tool list for child agent with depth-aware filtering."""
     from agent_platform.tools.executor import visible_registry_tools
 
-    all_tools = visible_registry_tools(tool_executor, getattr(child_agent, "tenant_id", None))
+    all_tools = visible_registry_tools(
+        tool_executor, getattr(child_agent, "tenant_id", None),
+        include_remote=bool(child_agent and child_agent.enabled_tools),
+    )
 
     # Filter by child's enabled_tools.
     # knowledge_retrieval and delegate_task are auto-injected based on
@@ -443,7 +447,7 @@ async def _build_child_system_prompt(
     )
 
     matched_skills = await SkillService.get_skills_for_prompt(
-        db, user_id, task, top_k=3, bound_skills=child_agent.skills
+        db, user_id, task, top_k=3, tenant_id=child_agent.tenant_id, bound_skills=child_agent.skills
     )
 
     # Build child agent info section

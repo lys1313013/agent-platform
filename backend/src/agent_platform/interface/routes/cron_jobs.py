@@ -15,7 +15,7 @@ from agent_platform.auth.dependencies import CurrentUser, ExecutionUser
 from agent_platform.core.execution_scope import ExecutionAccessError
 from agent_platform.cron_jobs.service import CronJobConflict, CronJobService
 from agent_platform.db.connection import get_db
-from agent_platform.db.models import ChannelConfig, CronJob, CronJobRun
+from agent_platform.db.models import CronJob, CronJobRun
 
 router = APIRouter(prefix="/api/cron-jobs", tags=["cron-jobs"])
 
@@ -28,18 +28,6 @@ async def _owned_job(db: AsyncSession, job_id: UUID, actor_user_id: UUID) -> Cro
     if job is None:
         raise HTTPException(404, "Cron job not found")
     return job
-
-
-async def _validate_channel(db: AsyncSession, channel_id: UUID, tenant_id: UUID) -> None:
-    """Ensure the notify channel exists and belongs to the user's tenant."""
-    result = await db.execute(
-        select(ChannelConfig.id).where(
-            ChannelConfig.id == channel_id,
-            ChannelConfig.tenant_id == tenant_id,
-        )
-    )
-    if result.scalar_one_or_none() is None:
-        raise HTTPException(status_code=400, detail="推送渠道不存在或不属于当前租户")
 
 
 # ---- Schemas ----
@@ -55,6 +43,7 @@ class CronJobOut(BaseModel):
     message: str | None = None
     task_config: dict
     channel_id: UUID | None = None
+    channel_binding_id: UUID | None = None
     is_active: bool
     last_run_at: datetime | None = None
 
@@ -72,6 +61,7 @@ class CronJobOut(BaseModel):
             message=j.message,
             task_config=j.task_config or {},
             channel_id=j.channel_id,
+            channel_binding_id=j.channel_binding_id,
             is_active=j.is_active,
             last_run_at=j.last_run_at,
         )
@@ -88,6 +78,7 @@ class CronJobCreate(BaseModel):
     message: str | None = None
     task_config: dict = Field(default_factory=dict)
     channel_id: UUID | None = None
+    channel_binding_id: UUID | None = None
     is_active: bool = True
 
 
@@ -100,6 +91,7 @@ class CronJobUpdate(BaseModel):
     message: str | None = None
     task_config: dict | None = None
     channel_id: UUID | None = None
+    channel_binding_id: UUID | None = None
     is_active: bool | None = None
 
 
@@ -170,8 +162,6 @@ async def create_cron_job(
             status_code=400,
             detail="Either cron_expr or run_at must be provided",
         )
-    if req.channel_id is not None:
-        await _validate_channel(db, req.channel_id, user.tenant_id)
 
     try:
         job = await CronJobService.create_job(
@@ -186,6 +176,7 @@ async def create_cron_job(
             run_at=req.run_at,
             task_config=req.task_config,
             channel_id=req.channel_id,
+            channel_binding_id=req.channel_binding_id,
             is_active=req.is_active,
             request_id=req.request_id, allow_duplicate=req.allow_duplicate,
         )
@@ -293,6 +284,7 @@ async def update_cron_job(
             run_at=req.run_at,
             task_config=req.task_config,
             channel_id=req.channel_id,
+            channel_binding_id=req.channel_binding_id,
             clear_channel="channel_id" in req.model_fields_set and req.channel_id is None,
             clear_model="model_id" in req.model_fields_set and req.model_id is None,
             is_active=req.is_active,
@@ -351,6 +343,8 @@ async def run_cron_job_now(
     if not job:
         raise HTTPException(status_code=404, detail="Cron job not found")
 
+    if job.is_suspended:
+        raise HTTPException(409, "该任务已由租户管理员暂停")
     scheduler = getattr(request.app.state, "scheduler", None)
     if scheduler is None:
         raise HTTPException(status_code=503, detail="调度器未初始化")

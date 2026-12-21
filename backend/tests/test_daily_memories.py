@@ -17,17 +17,20 @@ from agent_platform.memory.daily import (
     extract_dates,
     local_today,
 )
+from agent_platform.memory.scope import memory_tenant
+
+pytestmark = pytest.mark.usefixtures("memory_tenant_scope")
 
 TODAY = date(2026, 8, 10)
 
 
 async def _seed_scope(db, user_id, session_id=None):
-    tenant = Tenant(id=uuid4(), name="memory-test", slug=str(uuid4()))
+    tenant = Tenant(id=memory_tenant(), name="memory-test", slug=str(uuid4()))
     db.add_all([tenant, User(id=user_id, username=str(user_id), email=f"{user_id}@test.local",
                             password_hash="test", tenant_id=tenant.id),
                 TenantMembership(user_id=user_id, tenant_id=tenant.id)])
     if session_id is not None:
-        db.add(Session(id=session_id, user_id=user_id))
+        db.add(Session(id=session_id, tenant_id=tenant.id, user_id=user_id))
     await db.commit()
     return tenant.id
 
@@ -194,14 +197,14 @@ def use_test_session_factory(monkeypatch, engine):
 class TestConsolidateDay:
     async def _seed_day_activity(self, db_session: AsyncSession, user_id, day: date):
         start, _ = day_range_utc(day)
-        session = Session(id=uuid4(), user_id=user_id, title="测试会话")
+        session = Session(id=uuid4(), user_id=user_id, tenant_id=memory_tenant(), title="测试会话")
         session.created_at = start
         session.updated_at = start
         db_session.add(session)
         memory = Memory(
             id=uuid4(),
             user_id=user_id,
-            layer="L3",
+            tenant_id=memory_tenant(), layer="L3",
             content="用户完成了每日记忆功能的设计讨论",
             search_vec="用户 完成 每日 记忆 功能 设计 讨论",
             meta={},

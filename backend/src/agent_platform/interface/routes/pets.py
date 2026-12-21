@@ -14,7 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from agent_platform.auth.dependencies import AdminUser, CurrentUser, DbSession, ExecutionUser
+from agent_platform.auth.dependencies import CurrentUser, DbSession, ExecutionUser, SuperAdminUser
 from agent_platform.core import task_registry
 from agent_platform.core.task_events import broker
 from agent_platform.db.models import PetPackage, Session, UserPet
@@ -154,7 +154,7 @@ class PetChatOut(BaseModel):
 
 
 class AdminVisibilityUpdate(BaseModel):
-    visibility: str = Field(..., pattern="^(private|tenant|public|official)$")
+    visibility: str = Field(..., pattern="^(public|official)$")
 
 
 class TakedownUpdate(BaseModel):
@@ -429,12 +429,10 @@ async def set_pet_actions(
 async def pet_bubble(user_pet_id: UUID, user: ExecutionUser, db: DbSession):
     """智能气泡：绑定 Agent 时流式返回 pet_action + text_delta 事件；未绑定/失败/超限回退 JSON。"""
     svc = PetService(db)
-    pet = await db.get(UserPet, user_pet_id)
-    if pet is None or pet.user_id != user.id:
-        raise HTTPException(status_code=404, detail="宠物不存在")
-    pkg = await db.get(PetPackage, pet.package_id)
-    if pkg is None:
-        raise HTTPException(status_code=404, detail="宠物包不存在")
+    try:
+        pet, pkg = await svc.active_adoption(user, user_pet_id)
+    except PetNotFoundError as exc:
+        raise _not_found(exc) from exc
 
     fallback = {"fallback": True, "text": None, "action": None, "quota_exceeded": False}
     if not await svc.smart_enabled():
@@ -449,7 +447,7 @@ async def pet_bubble(user_pet_id: UUID, user: ExecutionUser, db: DbSession):
         logger.warning("pet_bubble_fallback reason=quota_exceeded user_id=%s pet_id=%s", user.id, user_pet_id)
         return fallback
 
-    provider, model_name = await resolve_bubble_provider(db, agent)
+    provider, model_name = await resolve_bubble_provider(db, agent, user.id)
     if provider is None:
         logger.warning("pet_bubble_fallback reason=provider_unavailable user_id=%s pet_id=%s", user.id, user_pet_id)
         return fallback
@@ -478,12 +476,10 @@ async def pet_chat(
     force_new=True 时跳过复用，直接新建会话（旧会话保留）。
     """
     svc = PetService(db)
-    pet = await db.get(UserPet, user_pet_id)
-    if pet is None or pet.user_id != user.id:
-        raise HTTPException(status_code=404, detail="宠物不存在")
-    pkg = await db.get(PetPackage, pet.package_id)
-    if pkg is None:
-        raise HTTPException(status_code=404, detail="宠物包不存在")
+    try:
+        pet, pkg = await svc.active_adoption(user, user_pet_id)
+    except PetNotFoundError as exc:
+        raise _not_found(exc) from exc
     agent = await svc.resolve_agent(user, pet, pkg)
     if agent is None:
         raise HTTPException(status_code=400, detail="请先为该宠物绑定智能体")
@@ -491,7 +487,7 @@ async def pet_chat(
     if workspace_id is not None:
         from agent_platform.workspaces.service import WorkspaceService
 
-        workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+        workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=agent.tenant_id)
         if workspace is None:
             raise HTTPException(status_code=404, detail="工作区不存在")
 
@@ -499,7 +495,7 @@ async def pet_chat(
     if not force_new:
         query = select(Session).where(
             Session.user_id == user.id,
-            Session.pet_id == user_pet_id,
+            Session.pet_id == user_pet_id, Session.tenant_id == agent.tenant_id,
             Session.source == "pet",
         )
         if workspace_id is not None:
@@ -508,7 +504,7 @@ async def pet_chat(
         session = result.scalars().first()
     if session is None:
         session = Session(
-            user_id=user.id,
+            tenant_id=agent.tenant_id, user_id=user.id,
             agent_id=agent.id,
             workspace_id=workspace_id,
             source="pet",
@@ -608,7 +604,7 @@ async def task_events_stream(
 
 @admin_router.put("/{package_id}/visibility", response_model=PetPackageOut)
 async def admin_set_visibility(
-    package_id: UUID, req: AdminVisibilityUpdate, admin: AdminUser, db: DbSession
+    package_id: UUID, req: AdminVisibilityUpdate, admin: SuperAdminUser, db: DbSession
 ) -> PetPackageOut:
     svc = PetService(db)
     try:
@@ -622,7 +618,7 @@ async def admin_set_visibility(
 
 @admin_router.put("/{package_id}/takedown", response_model=PetPackageOut)
 async def admin_takedown(
-    package_id: UUID, req: TakedownUpdate, admin: AdminUser, db: DbSession
+    package_id: UUID, req: TakedownUpdate, admin: SuperAdminUser, db: DbSession
 ) -> PetPackageOut:
     svc = PetService(db)
     try:

@@ -19,7 +19,7 @@ export interface TenantUser {
   username: string;
   email: string;
   display_name: string | null;
-  role: 'user' | 'admin' | 'superadmin';
+  role: 'member' | 'admin';
   is_active: boolean;
   created_at: string;
 }
@@ -29,7 +29,7 @@ export interface AdminUser {
   username: string;
   email: string;
   display_name: string | null;
-  role: 'user' | 'admin' | 'superadmin';
+  role: 'user' | 'superadmin';
   is_active: boolean;
   active_tenant_id: string;
   tenant_ids: string[];
@@ -41,7 +41,7 @@ export const tenantsApi = {
     return request<Tenant[]>('/admin/tenants');
   },
 
-  create(data: { name: string; slug: string }) {
+  create(data: { name: string; slug: string; admin_username: string }) {
     return request<Tenant>('/admin/tenants', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -70,6 +70,18 @@ export const tenantsApi = {
     });
   },
 
+  addMember(tenantId: string, username: string) {
+    return request<{ user_id: string; role: 'member' }>(`/admin/tenants/${tenantId}/members`, {
+      method: 'POST', body: JSON.stringify({ username }),
+    });
+  },
+
+  changeRole(tenantId: string, userId: string, role: TenantUser['role']) {
+    return request<void>(`/admin/tenants/${tenantId}/users/${userId}/role`, {
+      method: 'PUT', body: JSON.stringify({ role }),
+    });
+  },
+
   removeUser(tenantId: string, userId: string) {
     return request<void>(`/admin/tenants/${tenantId}/users/${userId}`, {
       method: 'DELETE',
@@ -87,7 +99,7 @@ export const usersApi = {
     email: string;
     display_name?: string;
     password: string;
-    role?: 'user' | 'admin' | 'superadmin';
+    role?: 'user' | 'superadmin';
     tenant_ids: string[];
     active_tenant_id?: string;
   }) {
@@ -102,7 +114,7 @@ export const usersApi = {
     email?: string;
     display_name?: string | null;
     password?: string;
-    role?: 'user' | 'admin' | 'superadmin';
+    role?: 'user' | 'superadmin';
     is_active?: boolean;
   }) {
     return request<AdminUser>(`/admin/users/${userId}`, {
@@ -123,6 +135,9 @@ export const settingsApi = {
       display_name: string | null;
       tenant_id: string;
       tenant_name: string;
+      platform_role: 'superadmin' | 'user';
+      tenant_role: TenantUser['role'] | null;
+      permissions: string[];
     }>('/settings/profile');
   },
 
@@ -133,6 +148,7 @@ export const settingsApi = {
       slug: string;
       is_active: boolean;
       is_current: boolean;
+      tenant_role: TenantUser['role'];
     }>>('/settings/tenants');
   },
 
@@ -143,6 +159,9 @@ export const settingsApi = {
       display_name: string | null;
       tenant_id: string;
       tenant_name: string;
+      platform_role: 'superadmin' | 'user';
+      tenant_role: TenantUser['role'] | null;
+      permissions: string[];
     }>('/settings/active-tenant', {
       method: 'PUT',
       body: JSON.stringify({ tenant_id: tenantId }),
@@ -156,6 +175,9 @@ export const settingsApi = {
       display_name: string | null;
       tenant_id: string;
       tenant_name: string;
+      platform_role: 'superadmin' | 'user';
+      tenant_role: TenantUser['role'] | null;
+      permissions: string[];
     }>('/settings/profile', {
       method: 'PUT',
       body: JSON.stringify(data),

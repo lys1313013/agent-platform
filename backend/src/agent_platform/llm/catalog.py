@@ -8,6 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent_platform.db.models import LLMModel, LLMProvider
 
 
+def available_model_filter(tenant_id: UUID):
+    """The referenced provider must belong to the same tenant and be enabled too."""
+    return (LLMModel.tenant_id == tenant_id) & LLMModel.is_active & LLMModel.provider.has(
+        (LLMProvider.tenant_id == tenant_id) & LLMProvider.is_active
+    )
+
+
 def available_models_query(tenant_id: UUID):
     # Select only discovery metadata, never provider credentials or endpoints.
     return (

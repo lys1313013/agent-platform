@@ -18,7 +18,7 @@ def _command_sessions(ctx: CommandContext):
 
 @command("new", aliases=["reset", "clear"], group="会话", desc="清空当前上下文，开启新会话")
 async def cmd_new(ctx: CommandContext) -> CommandResult:
-    session = Session(user_id=UUID(ctx.user_id), title="新对话")
+    session = Session(tenant_id=ctx.tenant_id, user_id=UUID(ctx.user_id), title="新对话")
     ctx.db.add(session)
     await ctx.db.flush()
     await ctx.db.refresh(session)

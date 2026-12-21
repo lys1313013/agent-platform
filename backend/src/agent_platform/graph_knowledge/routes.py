@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.auth.dependencies import AdminUser
+from agent_platform.auth.dependencies import CurrentUser
+from agent_platform.auth.permissions import check_creation, require_management, require_operational
 from agent_platform.db.connection import get_db
 from agent_platform.graph_knowledge import mineru, service
 from agent_platform.graph_knowledge.ocr_jobs import start_ocr_job
@@ -33,7 +34,8 @@ class GraphKBCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     description: str | None = None
     is_active: bool = True
-    visibility: str = Field(default="tenant", pattern="^(tenant|private)$")
+    tenant_owned: bool = False
+    visibility: str = Field(default="private", pattern="^(tenant|private)$")
 
 
 class GraphKBUpdate(BaseModel):
@@ -76,7 +78,7 @@ class GraphRetrieveRequest(BaseModel):
 
 @router.get("/api/admin/graph-knowledge-bases")
 async def list_graph_kbs(
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
     return await service.list_kbs(db, admin)
@@ -85,13 +87,15 @@ async def list_graph_kbs(
 @router.post("/api/admin/graph-knowledge-bases")
 async def create_graph_kb(
     req: GraphKBCreate,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
+    await check_creation(db, admin, req.tenant_owned, req.visibility)
     kb = await service.create_kb(
         db,
         admin,
         name=req.name,
+        tenant_owned=req.tenant_owned,
         description=req.description,
         is_active=req.is_active,
         visibility=req.visibility,
@@ -104,14 +108,16 @@ async def create_graph_kb(
 async def update_graph_kb(
     kb_id: UUID,
     req: GraphKBUpdate,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
-    if kb.created_by != admin.id:
-        raise HTTPException(status_code=403, detail="只有创建者可以修改")
+    await require_management(db, kb, admin)
+    require_operational(kb)
+    if req.visibility is not None:
+        await check_creation(db, admin, kb.tenant_owned, req.visibility)
     await service.update_kb(
         db,
         kb,
@@ -127,14 +133,13 @@ async def update_graph_kb(
 @router.delete("/api/admin/graph-knowledge-bases/{kb_id}")
 async def delete_graph_kb(
     kb_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
-    if kb.created_by != admin.id:
-        raise HTTPException(status_code=403, detail="只有创建者可以删除")
+    await require_management(db, kb, admin)
     await service.delete_kb(db, kb)
     await db.commit()
     return {"message": "图谱知识库已删除"}
@@ -146,12 +151,13 @@ async def delete_graph_kb(
 @router.get("/api/admin/graph-knowledge-bases/{kb_id}/documents")
 async def list_documents(
     kb_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     return await service.list_documents(db, kb_id, admin)
 
 
@@ -159,12 +165,13 @@ async def list_documents(
 async def add_document(
     kb_id: UUID,
     req: DocumentCreate,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     doc = await service.add_document(
         db,
         kb,
@@ -185,7 +192,7 @@ async def add_document(
 @router.post("/api/admin/graph-knowledge-bases/{kb_id}/documents/upload")
 async def upload_document(
     kb_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     file: UploadFile = File(...),
     title: str | None = Form(None),
@@ -194,6 +201,7 @@ async def upload_document(
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
 
     data = await file.read()
     if not data:
@@ -249,9 +257,13 @@ async def upload_document(
 async def list_chunks(
     kb_id: UUID,
     doc_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
+    kb = await service.get_kb(db, kb_id, admin)
+    if not kb:
+        raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     chunks = await service.list_chunks(db, kb_id, doc_id, admin)
     if chunks is None:
         raise HTTPException(status_code=404, detail="文档不存在")
@@ -262,12 +274,13 @@ async def list_chunks(
 async def delete_document(
     kb_id: UUID,
     doc_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     deleted = await service.delete_document(db, kb, doc_id)
     await db.commit()
     if not deleted:
@@ -281,12 +294,13 @@ async def delete_document(
 @router.post("/api/admin/graph-knowledge-bases/{kb_id}/extract")
 async def trigger_extraction(
     kb_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     job, started = await service.create_extraction_job(db, kb, admin)
     if not started:
         raise HTTPException(status_code=409, detail="已有抽取任务运行中，请等待完成后再试")
@@ -296,11 +310,13 @@ async def trigger_extraction(
 @router.get("/api/admin/graph-knowledge-bases/{kb_id}/jobs")
 async def list_jobs(
     kb_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
-    if not await service.get_kb(db, kb_id, admin):
+    kb = await service.get_kb(db, kb_id, admin)
+    if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     return await service.list_jobs(db, kb_id, admin)
 
 
@@ -308,12 +324,13 @@ async def list_jobs(
 async def retry_job(
     kb_id: UUID,
     job_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     from agent_platform.db.models import GraphExtractionJob
 
     result = await db.execute(
@@ -337,14 +354,16 @@ async def retry_job(
 @router.get("/api/admin/graph-knowledge-bases/{kb_id}/entities")
 async def list_entities(
     kb_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     status: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> dict:
-    if not await service.get_kb(db, kb_id, admin):
+    kb = await service.get_kb(db, kb_id, admin)
+    if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     items, total = await service.list_entities(db, kb_id, status=status, limit=limit, offset=offset)
     return {"items": items, "total": total}
 
@@ -354,12 +373,13 @@ async def update_entity(
     kb_id: UUID,
     entity_id: UUID,
     req: EntityUpdate,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     try:
         entity = await service.update_entity(
             db,
@@ -381,12 +401,13 @@ async def update_entity(
 async def delete_entity(
     kb_id: UUID,
     entity_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     deleted = await service.delete_entity(db, kb, entity_id)
     await db.commit()
     if not deleted:
@@ -398,12 +419,13 @@ async def delete_entity(
 async def approve_entities(
     kb_id: UUID,
     req: ApproveRequest,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     count = await service.approve_entities(db, kb, req.ids)
     await db.commit()
     return {"approved": count}
@@ -415,14 +437,16 @@ async def approve_entities(
 @router.get("/api/admin/graph-knowledge-bases/{kb_id}/relationships")
 async def list_relationships(
     kb_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     status: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> dict:
-    if not await service.get_kb(db, kb_id, admin):
+    kb = await service.get_kb(db, kb_id, admin)
+    if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     items, total = await service.list_relationships(
         db, kb_id, status=status, limit=limit, offset=offset
     )
@@ -434,12 +458,13 @@ async def update_relationship(
     kb_id: UUID,
     rel_id: UUID,
     req: RelationshipUpdate,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     rel = await service.update_relationship(
         db,
         kb,
@@ -464,12 +489,13 @@ async def update_relationship(
 async def delete_relationship(
     kb_id: UUID,
     rel_id: UUID,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     deleted = await service.delete_relationship(db, kb, rel_id)
     await db.commit()
     if not deleted:
@@ -481,12 +507,13 @@ async def delete_relationship(
 async def approve_relationships(
     kb_id: UUID,
     req: ApproveRequest,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     kb = await service.get_kb(db, kb_id, admin)
     if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    await require_management(db, kb, admin)
     count = await service.approve_relationships(db, kb, req.ids)
     await db.commit()
     return {"approved": count}
@@ -496,15 +523,18 @@ async def approve_relationships(
 async def retrieve_graph_kb(
     kb_id: UUID,
     req: GraphRetrieveRequest,
-    admin: AdminUser,
+    admin: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     """Test subgraph retrieval: entity linking + multi-hop expansion."""
     import time
 
     start = time.time()
-    if not await service.get_kb(db, kb_id, admin):
+    kb = await service.get_kb(db, kb_id, admin)
+    if not kb:
         raise HTTPException(status_code=404, detail="图谱知识库不存在")
+    if not kb.is_active:
+        raise HTTPException(409, "图谱知识库已停用")
     from agent_platform.graph_knowledge.retrieval import retrieve_subgraph
 
     result = await retrieve_subgraph(

@@ -1,11 +1,19 @@
 import type { Session, SessionDetail, ChatAttachment, ChatResponse, ChatRequest } from '../types';
-import { API_BASE, queryString, request, uploadForm } from './transport';
+import { API_BASE, downloadBlob, queryString, request, uploadForm } from './transport';
 import { openJsonEventStream, type EventStreamController } from './sse';
 import { openDesktopChatStream } from './desktopChat';
 
 // ---- Sessions ----
 
 export const sessionsApi = {
+  listLegacyChats(offset = 0, limit = 20) {
+    return request<Pick<Session, 'id' | 'title' | 'updated_at'>[]>(`/sessions/archive${queryString({ offset, limit })}`);
+  },
+
+  downloadArchive(id: string) {
+    return downloadBlob(`/sessions/archive/${id}`);
+  },
+
   list(agentId?: string | null, page: { search?: string; source?: string; pinned_first?: boolean; limit?: number; offset?: number } = {}) {
     return request<Session[]>(`/sessions${queryString({ agent_id: agentId ?? undefined, ...page })}`);
   },

@@ -1,3 +1,5 @@
+import { ResourceScope, ResourceFilter } from '@/components/ResourceScope';
+import { matchesScope, resourceScope } from '@/lib/resourceScope';
 import { errorMessage, isFormValidationError } from '@/lib/errors';
 import { useState, useEffect, useCallback } from 'react';
 import {
@@ -56,7 +58,8 @@ const AUTH_META: Record<string, { label: string; color: string }> = {
   custom_header: { label: '自定义 Header', color: 'purple' },
 };
 
-type RemoteToolForm = Omit<RemoteToolCreate, 'parameters_schema' | 'body_template' | 'headers' | 'auth_config'> & {
+type RemoteToolForm = Omit<RemoteToolCreate, 'visibility' | 'parameters_schema' | 'body_template' | 'headers' | 'auth_config'> & {
+  visibility?: 'private' | 'tenant' | 'public';
   parameters_schema?: string;
   body_template?: string;
   headers?: string;
@@ -105,9 +108,8 @@ function testParameters(schema?: RemoteTool['parameters_schema']) {
 }
 
 export default function RemoteToolManagementPage() {
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
-  return isAdmin ? <RemoteToolManagementPageContent /> : <Navigate to="/" replace />;
+  const canUse = useAuthStore((s) => s.permissions.includes('resources.own'));
+  return canUse ? <RemoteToolManagementPageContent /> : <Navigate to="/" replace />;
 }
 
 function RemoteToolManagementPageContent() {
@@ -115,6 +117,8 @@ function RemoteToolManagementPageContent() {
 
   // ---- List state ----
   const [tools, setTools] = useState<RemoteTool[]>([]);
+  const [scope, setScope] = useState('all');
+  const visibleItems = tools.filter(item => matchesScope(item, scope));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -153,7 +157,8 @@ function RemoteToolManagementPageContent() {
     if (tool) {
       setEditingTool(tool);
       form.setFieldsValue({
-        name: tool.name,
+        visibility: tool.tenant_owned ? 'public' : tool.visibility,
+        name: tool.configured_name ?? tool.name,
         label: tool.label,
         description: tool.description,
         method: tool.method,
@@ -218,6 +223,7 @@ function RemoteToolManagementPageContent() {
 
   // ---- Save (create or update) ----
   const handleSave = async () => {
+    if (saving) return;
     try {
       const values = await form.validateFields();
       setSaving(true);
@@ -265,6 +271,7 @@ function RemoteToolManagementPageContent() {
       }
 
       const payload: RemoteToolCreate = {
+        ...resourceScope(values.visibility ?? 'private', !!editingTool),
         name: values.name,
         label: values.label,
         description: values.description,
@@ -396,12 +403,13 @@ function RemoteToolManagementPageContent() {
           </Button>
         </div>
 
+        <div className="mb-4"><ResourceFilter value={scope} onChange={setScope} /></div>
         {/* Empty state */}
         {loading ? (
           <div className="flex items-center justify-center py-24">
             <Spin size="large" />
           </div>
-        ) : tools.length === 0 ? (
+        ) : visibleItems.length === 0 ? (
           <Card>
             <Empty description="暂无远程工具，请添加 REST API 端点以扩展 Agent 的工具能力。" image={Empty.PRESENTED_IMAGE_SIMPLE}>
               <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>
@@ -411,7 +419,7 @@ function RemoteToolManagementPageContent() {
           </Card>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {tools.map((tool) => {
+            {visibleItems.map((tool) => {
               const methodInfo = METHOD_META[tool.method] || METHOD_META.GET;
               const authInfo = AUTH_META[tool.auth_type] || AUTH_META.none;
               return (
@@ -425,12 +433,12 @@ function RemoteToolManagementPageContent() {
                     <div className="flex items-center gap-2">
                       <ApiOutlined />
                       <span className="font-semibold">{tool.label}</span>
-                      <span className="font-mono text-xs text-muted-foreground">({tool.name})</span>
+                      <span className="font-mono text-xs text-muted-foreground">({tool.configured_name ?? tool.name})</span>
                       <Tag color={methodInfo.color}>{tool.method}</Tag>
-                      <Tag color={authInfo.color}>{authInfo.label}</Tag>
+                      {tool.can_edit && <Tag color={authInfo.color}>{authInfo.label}</Tag>}
                     </div>
                   }
-                  extra={
+                  extra={tool.can_edit && (
                     <Space size={4}>
                       <Tooltip title="测试调用">
                         <Button
@@ -471,8 +479,10 @@ function RemoteToolManagementPageContent() {
                         </Tooltip>
                       </Popconfirm>
                     </Space>
-                  }
+                  )}
                 >
+                  <Tag className="mb-3">{tool.tenant_owned ? '租户公共' : tool.visibility === 'tenant'
+                    ? (tool.can_edit ? '我已共享' : '租户共享 · 仅使用') : '仅自己可用'}</Tag>
                   <div className="space-y-2 text-sm">
                     {/* Description */}
                     <div className="flex items-start gap-2">
@@ -484,7 +494,7 @@ function RemoteToolManagementPageContent() {
                     <div className="flex items-start gap-2">
                       <Text type="secondary" className="w-20 shrink-0">URL</Text>
                       <Text className="font-mono text-xs truncate" code>
-                        {tool.url_template}
+                        {tool.url_template || '由共享者管理'}
                       </Text>
                     </div>
 
@@ -542,6 +552,7 @@ function RemoteToolManagementPageContent() {
             }}
             className="mt-4"
           >
+            <ResourceScope editing={!!editingTool} tenantOwned={editingTool?.tenant_owned} />
             {/* Section 1: Basic Info */}
             <Collapse
               defaultActiveKey={['basic', 'params', 'request', 'auth']}
@@ -559,7 +570,7 @@ function RemoteToolManagementPageContent() {
                           { required: true, message: '请输入工具标识' },
                           { pattern: /^[a-zA-Z0-9_-]+$/, message: '仅支持字母、数字、下划线、短横线' },
                         ]}
-                        tooltip="LLM 可见的工具标识，需符合 function name 规范（英文）"
+                        tooltip="平台自动添加独立前缀，调用名称最多保留标识的前 50 个字符"
                       >
                         <Input placeholder="例如：voucher_ocr" />
                       </Form.Item>

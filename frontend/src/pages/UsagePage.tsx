@@ -59,6 +59,7 @@ export default function UsagePage() {
   const isDark = useThemeStore((s) => s.resolvedTheme()) === 'dark';
   const chartTheme = isDark ? 'dark' : undefined;
   const isSuperAdmin = role === 'superadmin';
+  const canViewTenant = useAuthStore(s => s.permissions.includes('usage.tenant'));
 
   const [scope, setScope] = useState<AnalyticsScope>('mine');
   const [preset, setPreset] = useState<Preset>('today');
@@ -98,7 +99,7 @@ export default function UsagePage() {
       analyticsApi.summary(query), analyticsApi.trend(query),
       analyticsApi.distribution({ ...query, by: 'model' }),
       analyticsApi.distribution({ ...query, by: 'agent' }),
-      scope === 'global' ? analyticsApi.distribution({ ...query, by: 'user' }) : Promise.resolve([]),
+      scope !== 'mine' ? analyticsApi.distribution({ ...query, by: 'user' }) : Promise.resolve([]),
     ]).then(([summaryData, trendData, models, agents, users]) => {
       if (cancelled) return;
       setSummary(summaryData); setTrend(trendData); setModelDist(models);
@@ -154,15 +155,18 @@ export default function UsagePage() {
       {error && <Alert className="mb-4" type="error" showIcon title={error} action={<Button onClick={() => setRetry(value => value + 1)}>重试</Button>} />}
       {updatedAt && <p className="mb-2 text-xs text-muted-foreground">更新于 {updatedAt.toLocaleTimeString()}</p>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
-        <Title level={4} style={{ margin: 0 }}>用量统计</Title>
+        <div><Title level={4} style={{ margin: 0 }}>用量统计</Title>
+          <p className="text-xs text-muted-foreground">模型用量仅计入启用租户记账后有明确归属的请求，按 UTC 日期统计。</p>
+        </div>
         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-          {isSuperAdmin && (
+          {(isSuperAdmin || canViewTenant) && (
             <Segmented
               value={scope}
-              onChange={(v) => setScope(v as AnalyticsScope)}
+              onChange={(v) => { setDetailPage(1); setScope(v as AnalyticsScope); }}
               options={[
                 { label: '我的', value: 'mine' },
-                { label: '全局', value: 'global' },
+                ...(canViewTenant ? [{ label: '本租户', value: 'tenant' }] : []),
+                ...(isSuperAdmin ? [{ label: '平台汇总', value: 'global' }] : []),
               ]}
             />
           )}
@@ -202,7 +206,7 @@ export default function UsagePage() {
                 </Card>
               </Col>
             ))}
-            {scope === 'global' && summary?.active_users != null && (
+            {scope !== 'mine' && summary?.active_users != null && (
               <Col xs={12} md={6}>
                 <Card>
                   <Statistic title="活跃用户" value={summary.active_users} />
@@ -237,7 +241,7 @@ export default function UsagePage() {
               </Card>
             </Col>
             <Col xs={24} lg={12}>
-              {scope === 'global' ? (
+              {scope !== 'mine' ? (
                 <Card title="用户排行 Top 20（Token）" size="small">
                   <Bar data={userDist} xField="total_tokens" yField="label" height={280} theme={chartTheme} />
                 </Card>

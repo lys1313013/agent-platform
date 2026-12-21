@@ -9,12 +9,12 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import ProgrammingError
 
 from agent_platform.core.config import settings
 from agent_platform.db.connection import get_session_factory
-from agent_platform.db.models import Hook, HookExecution
+from agent_platform.db.models import Agent, Hook, HookExecution, Tenant, TenantMembership, User
 from agent_platform.hooks import dispatcher
 from agent_platform.hooks.masking import mask_payload
 from agent_platform.observation.recorder import get_obs_context
@@ -38,6 +38,32 @@ _hook_action_ctx: contextvars.ContextVar[int] = contextvars.ContextVar("hook_act
 _LOG_SKIP_DEFAULT = {"PreToolUse", "PreCompact"}
 
 
+def authorized_hooks():
+    """Fetch only enabled hooks whose creator can still manage their original scope."""
+    global_scope = and_(Hook.scope == "global", Hook.tenant_id.is_(None),
+                        Hook.agent_id.is_(None), User.role == "superadmin")
+    admin = TenantMembership.role == "admin"
+    owns_agent = and_(Agent.tenant_owned.is_(False), Agent.created_by == Hook.created_by)
+    manages_agent = or_(owns_agent, and_(Agent.tenant_owned, admin))
+    local_scope = and_(
+        Tenant.is_active, TenantMembership.user_id == Hook.created_by,
+        or_(
+            and_(Hook.scope == "tenant", Hook.agent_id.is_(None), admin),
+            and_(Hook.scope == "agent", Agent.is_active, manages_agent),
+        ),
+    )
+    return (
+        select(Hook)
+        .join(User, User.id == Hook.created_by)
+        .outerjoin(Tenant, Tenant.id == Hook.tenant_id)
+        .outerjoin(TenantMembership, and_(
+            TenantMembership.tenant_id == Hook.tenant_id, TenantMembership.user_id == Hook.created_by,
+        ))
+        .outerjoin(Agent, and_(Agent.id == Hook.agent_id, Agent.tenant_id == Hook.tenant_id))
+        .where(Hook.is_enabled, User.is_active, or_(global_scope, local_scope))
+    )
+
+
 @dataclass
 class HookDef:
     """Hook 配置的进程内轻量表示（从 ORM Hook 行映射）。"""
@@ -52,6 +78,7 @@ class HookDef:
     config: dict
     timeout_ms: int
     retry_count: int
+    created_by: UUID | None = None
 
     @classmethod
     def from_row(cls, row: Hook) -> HookDef:
@@ -66,6 +93,7 @@ class HookDef:
             config=row.config or {},
             timeout_ms=row.timeout_ms,
             retry_count=row.retry_count,
+            created_by=row.created_by,
         )
 
 
@@ -131,7 +159,7 @@ class HookManager:
             factory = get_session_factory()
             async with factory() as db:
                 rows = (
-                    await db.execute(select(Hook).where(Hook.is_enabled.is_(True)))
+                    await db.execute(authorized_hooks())
                 ).scalars().all()
             self._hooks = [HookDef.from_row(r) for r in rows]
         except Exception as e:
@@ -197,13 +225,15 @@ class HookManager:
         }
 
     def _matches(self, hook: HookDef, ctx: dict) -> bool:
+        if hook.action_type == "sandbox_command" and hook.created_by != _coerce_uuid(ctx.get("user_id")):
+            return False
         if hook.scope == "global":
-            return True
-        if hook.scope == "tenant":
-            return bool(ctx.get("tenant_id")) and hook.tenant_id == UUID(ctx["tenant_id"])
+            return hook.tenant_id is None
+        if hook.tenant_id is None or hook.tenant_id != _coerce_uuid(ctx.get("tenant_id")):
+            return False
         if hook.scope == "agent":
-            return bool(ctx.get("agent_id")) and hook.agent_id == UUID(ctx["agent_id"])
-        return False
+            return hook.agent_id is not None and hook.agent_id == _coerce_uuid(ctx.get("agent_id"))
+        return hook.scope == "tenant"
 
     def _build_payload(self, hook: HookDef, event: str, ctx: dict, data: dict | None) -> dict:
         payload = {
@@ -219,18 +249,54 @@ class HookManager:
             "hook": {"id": str(hook.id), "name": hook.name, "scope": hook.scope},
             "data": data or {},
         }
+        if hook.created_by is not None and hook.created_by != _coerce_uuid(ctx.get("user_id")):
+            # Managing a shared agent does not grant its creator the caller's conversation.
+            payload["data"] = {k: v for k, v in (data or {}).items()
+                               if k in {"duration_ms", "success", "token_count", "iterations"}
+                               and isinstance(v, (int, float, bool))}
+            for key in ("user_id", "session_id", "trace_id", "model"):
+                payload[key] = None
         return mask_payload(payload)
 
     # ---- worker ----
+
+    async def _deliver(self, hook: HookDef, payload: dict, ctx: dict) -> dispatcher.ActionResult:
+        from agent_platform.core.execution_scope import (
+            ExecutionAccessError,
+            bind_execution_scope,
+            require_execution_user,
+        )
+
+        # Cached definitions are hints. A queued event cannot outlive its grant or use a new endpoint.
+        skipped = dispatcher.ActionResult(status="skipped")
+        uid = _coerce_uuid(ctx.get("user_id"))
+        tenant_id = _coerce_uuid(ctx.get("tenant_id"))
+        if not self._matches(hook, ctx):
+            return skipped
+        async with get_session_factory()() as db:
+            row = await db.scalar(authorized_hooks().where(Hook.id == hook.id))
+            if not row or HookDef.from_row(row) != hook:
+                return skipped
+            if uid and tenant_id:
+                try:
+                    await require_execution_user(db, uid, tenant_id)
+                except ExecutionAccessError:
+                    return skipped
+            elif hook.scope != "global" or hook.action_type == "sandbox_command":
+                return skipped
+        if hook.action_type == "sandbox_command":
+            if uid is None or tenant_id is None:
+                return skipped
+            with bind_execution_scope(uid, tenant_id, agent_id=_coerce_uuid(ctx.get("agent_id"))):
+                return await dispatcher.execute(hook, payload, sandbox_mgr=self._sandbox_mgr, ctx=ctx)
+        return await dispatcher.execute(hook, payload, ctx=ctx)
 
     async def _worker_loop(self) -> None:
         while True:
             hook, payload, ctx = await self._queue.get()
             token = _hook_action_ctx.set(_hook_action_ctx.get() + 1)
             try:
-                result = await dispatcher.execute(
-                    hook, payload, sandbox_mgr=self._sandbox_mgr, ctx=ctx
-                )
+                result = await self._deliver(hook, payload, ctx)
             except Exception as e:  # 防御：dispatcher 已兜底，此处绝不抛出
                 logger.exception("hook_worker_crash", hook_id=str(hook.id))
                 from agent_platform.hooks.dispatcher import ActionResult

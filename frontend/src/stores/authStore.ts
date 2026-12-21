@@ -1,13 +1,15 @@
 import { create } from 'zustand';
 import { getAuthGeneration, isCurrentAuthGeneration, onAuthSessionChange } from '@/lib/authSession';
-import { tokenStorage, getUserRole, rememberTenant } from '@/lib/auth';
+import { tokenStorage, rememberTenant } from '@/lib/auth';
 import { authApi, settingsApi } from '@/lib/api';
 
 interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
-  role: string | null;
+  role: 'user' | 'superadmin' | null;
+  tenantRole: 'admin' | 'member' | null;
+  permissions: string[];
   username: string | null;
   tenantId: string | null;
   tenantName: string | null;
@@ -20,21 +22,13 @@ interface AuthState {
   loadProfile: () => Promise<void>;
 }
 
-function readInitialAuth() {
-  const has = tokenStorage.hasTokens();
-  return {
-    isAuthenticated: has,
-    role: has ? getUserRole() : null,
-  };
-}
-
-const initial = readInitialAuth();
+const noPermissions = { role: null, tenantRole: null, permissions: [] };
 
 export const useAuthStore = create<AuthState>((set, get) => ({
-  isAuthenticated: initial.isAuthenticated,
+  isAuthenticated: tokenStorage.hasTokens(),
   isLoading: false,
   error: null,
-  role: initial.role,
+  ...noPermissions,
   username: null,
   tenantId: null,
   tenantName: null,
@@ -47,7 +41,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const tokens = await authApi.login(usernameOrEmail, password);
       if (!isCurrentAuthGeneration(generation)) return false;
       tokenStorage.set(tokens.access_token, tokens.refresh_token);
-      set({ isAuthenticated: true, isLoading: false, role: getUserRole() });
+      set({ isAuthenticated: true, isLoading: false, ...noPermissions });
       await get().loadProfile();
       return isCurrentAuthGeneration(generation);
     } catch (err) {
@@ -68,7 +62,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const tokens = await authApi.register(username, email, password, tenantName);
       if (!isCurrentAuthGeneration(generation)) return false;
       tokenStorage.set(tokens.access_token, tokens.refresh_token);
-      set({ isAuthenticated: true, isLoading: false, role: getUserRole() });
+      set({ isAuthenticated: true, isLoading: false, ...noPermissions });
       await get().loadProfile();
       return isCurrentAuthGeneration(generation);
     } catch (err) {
@@ -97,7 +91,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   checkAuth: () => {
     const has = tokenStorage.hasTokens();
     if (has !== get().isAuthenticated) {
-      set({ isAuthenticated: has, role: has ? getUserRole() : null });
+      set({ isAuthenticated: has, ...noPermissions });
     }
     if (has && !get().username) {
       get().loadProfile();
@@ -115,6 +109,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (!isCurrentAuthGeneration(generation)) return;
       rememberTenant(profile.tenant_id);
       set({
+        role: profile.platform_role,
+        tenantRole: profile.tenant_role,
+        permissions: profile.permissions,
         username: profile.display_name || profile.username,
         tenantId: profile.tenant_id,
         tenantName: profile.tenant_name,
@@ -126,5 +123,5 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 }));
 
 onAuthSessionChange(() => {
-  useAuthStore.setState({ isAuthenticated: false, isLoading: false, error: null, role: null, username: null, tenantId: null, tenantName: null });
+  useAuthStore.setState({ isAuthenticated: false, isLoading: false, error: null, ...noPermissions, username: null, tenantId: null, tenantName: null });
 });

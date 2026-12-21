@@ -48,7 +48,7 @@ async def cmd_delegate(ctx: CommandContext) -> CommandResult:
     workspace_id = workspace_slug = None
     if ctx.session is not None:
         workspace_id, workspace_slug = await resolve_workspace(
-            ctx.db, ctx.session, UUID(ctx.user_id)
+            ctx.db, ctx.session, UUID(ctx.user_id), tenant_id=ctx.tenant_id
         )
 
     delegation = DelegationContext(

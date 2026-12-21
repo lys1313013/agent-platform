@@ -12,9 +12,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from agent_platform.db.models import Memory
 from agent_platform.memory.reconciliation import reconcile_memory
+from agent_platform.memory.scope import memory_tenant
 from agent_platform.memory.service import MemoryService
 
-pytestmark = pytest.mark.postgres
+pytestmark = [pytest.mark.postgres, pytest.mark.usefixtures("memory_tenant_scope")]
 
 
 @pytest.fixture
@@ -219,7 +220,7 @@ async def test_tool_and_extraction_share_semantic_policy(db_session, engine, mod
     from agent_platform.memory.handlers import handle_memory_write
 
     uid, agent = uuid4(), uuid4()
-    tenant = Tenant(id=uuid4(), name="reconciliation", slug=str(uuid4()))
+    tenant = Tenant(id=memory_tenant(), name="reconciliation", slug=str(uuid4()))
     db_session.add_all([tenant, User(id=uid, username="scope", email="scope@test.local",
                                     password_hash="test", tenant_id=tenant.id),
                         TenantMembership(user_id=uid, tenant_id=tenant.id),

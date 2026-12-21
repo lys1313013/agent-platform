@@ -16,7 +16,7 @@ from agent_platform.core.context import (
     estimate_tokens,
     generate_summary,
 )
-from agent_platform.db.models import Agent, Message, TokenUsageDaily
+from agent_platform.db.models import Agent, Message, TenantUsageDaily
 from agent_platform.llm import create_provider
 
 from ..models import CommandArg, CommandContext, CommandResult
@@ -78,6 +78,7 @@ async def cmd_compact(ctx: CommandContext) -> CommandResult:
 
     model = await resolve_model(ctx.db, tenant_id=ctx.tenant_id, model_id=await _session_model_id(ctx))
     provider = create_provider(
+        tenant_id=ctx.tenant_id, user_id=UUID(ctx.user_id),
         provider=model.provider.provider_type,
         model=model.model_name,
         base_url=model.provider.base_url,
@@ -126,13 +127,14 @@ async def cmd_usage(ctx: CommandContext) -> CommandResult:
     prompt_t, comp_t, total_t, reqs = (
         await ctx.db.execute(
             select(
-                func.sum(TokenUsageDaily.prompt_tokens),
-                func.sum(TokenUsageDaily.completion_tokens),
-                func.sum(TokenUsageDaily.total_tokens),
-                func.sum(TokenUsageDaily.request_count),
+                func.sum(TenantUsageDaily.prompt_tokens),
+                func.sum(TenantUsageDaily.completion_tokens),
+                func.sum(TenantUsageDaily.total_tokens),
+                func.sum(TenantUsageDaily.request_count),
             ).where(
-                TokenUsageDaily.user_id == UUID(ctx.user_id),
-                TokenUsageDaily.date >= since,
+                TenantUsageDaily.tenant_id == ctx.tenant_id,
+                TenantUsageDaily.user_id == UUID(ctx.user_id),
+                TenantUsageDaily.date >= since,
             )
         )
     ).one()

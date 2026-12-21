@@ -465,7 +465,7 @@ async def test_status_command_uses_execution_tenant(scope_env, db_session, monke
     for tenant in (d.a, d.b):
         channel_id = uuid4()
         channels._channel_configs[channel_id] = SimpleNamespace(
-            tenant_id=tenant.id, name=f"{tenant.name} channel", channel_type="feishu", mode="webhook",
+            tenant_id=tenant.id, tenant_owned=True, name=f"{tenant.name} channel", channel_type="feishu", mode="webhook",
         )
         channels._adapters[channel_id] = SimpleNamespace(transport=None)
     monkeypatch.setattr(inspect_admin, "get_global_channel_manager", lambda: channels)
@@ -473,7 +473,10 @@ async def test_status_command_uses_execution_tenant(scope_env, db_session, monke
     ctx = CommandContext(user=d.user, user_id=str(d.user.id), db=db_session, raw="/status",
                          session=d.session, execution_tenant_id=d.a.id)
     assert "无权限" in (await dispatch(ctx)).content
-    d.user.role = "admin"
+    d.user.role = "admin"  # a legacy platform value cannot grant tenant access
+    assert "无权限" in (await dispatch(ctx)).content
+    (await db_session.get(TenantMembership, (d.a.id, d.user.id))).role = "admin"
+    await db_session.flush()
     result = (await dispatch(ctx)).content
     assert d.a.name in result and d.b.name not in result
     assert f"{d.a.name} channel" in result

@@ -117,13 +117,15 @@ def test_matching_scopes():
 
     g = _def(scope="global")
     t = _def(scope="tenant", tenant_id=tenant)
-    a = _def(scope="agent", agent_id=agent)
+    a = _def(scope="agent", agent_id=agent, tenant_id=tenant)
 
     assert mgr._matches(g, {"tenant_id": str(tenant), "agent_id": str(agent)})
     assert not mgr._matches(t, {})  # 无 tenant 上下文，租户级不命中
     assert mgr._matches(t, {"tenant_id": str(tenant)})
     assert not mgr._matches(t, {"tenant_id": str(uuid.uuid4())})
-    assert mgr._matches(a, {"agent_id": str(agent)})
+    assert mgr._matches(a, {"tenant_id": str(tenant), "agent_id": str(agent)})
+    assert not mgr._matches(a, {"agent_id": str(agent)})
+    assert not mgr._matches(a, {"tenant_id": str(uuid.uuid4()), "agent_id": str(agent)})
     assert not mgr._matches(a, {"agent_id": str(uuid.uuid4())})
 
 

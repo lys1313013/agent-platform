@@ -24,8 +24,10 @@ import structlog
 from docker.errors import DockerException, NotFound
 
 from agent_platform.core.config import settings
+from agent_platform.core.execution_scope import execution_tenant_id
 from agent_platform.sandbox_docker_client import UnixSandboxClient
 from agent_platform.sandbox_policy import container_name, container_options
+from agent_platform.workspaces.identity import sandbox_owner
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -356,12 +358,15 @@ class SandboxManager:
         workspace_id: str,
         workspace_slug: str,
     ) -> Sandbox:
-        """Get or create a sandbox for the given user (user-bound, shared across sessions).
+        """Reuse a sandbox only within the same tenant and account.
 
         Args:
             workspace_slug: Directory name in sandbox (e.g., "default").
                            Files are stored in /workspace/{workspace_slug}/.
         """
+        tenant_id = execution_tenant_id()
+        if tenant_id:
+            user_id = sandbox_owner(user_id, tenant_id)
         async with self._user_lock(user_id):
             key = self._key(user_id)
             sandbox = self._active.get(key)

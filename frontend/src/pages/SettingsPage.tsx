@@ -18,11 +18,13 @@ import {
   Card,
   Typography,
   InputNumber,
+  Table,
+  Alert,
   Spin,
   App,
 } from 'antd';
 import type { TabsProps } from 'antd';
-import { settingsApi } from '@/lib/api';
+import { sessionsApi, settingsApi } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { useNavigate } from 'react-router-dom';
 
@@ -71,6 +73,74 @@ export default function SettingsPage() {
 // ============================================================
 // Profile Settings
 // ============================================================
+
+function ConversationArchive() {
+  const { message } = App.useApp();
+  const [rows, setRows] = useState<Awaited<ReturnType<typeof sessionsApi.listLegacyChats>>>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const size = 20;
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    sessionsApi.listLegacyChats(page * size, size + 1)
+      .then(items => { if (active) setRows(items); })
+      .catch(err => { if (active) setError(errorMessage(err, '加载历史会话失败')); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [page, retry]);
+
+  async function download(id: string) {
+    if (downloading) return;
+    setDownloading(id);
+    try {
+      const url = URL.createObjectURL(await sessionsApi.downloadArchive(id));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `chat-${id}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      message.error(errorMessage(err, '导出失败'));
+    } finally {
+      setDownloading(null);
+    }
+  }
+
+  if (!loading && !error && !rows.length && page === 0) return null;
+  return (
+    <Card title="历史会话">
+      <p className="mb-4 text-muted-foreground">
+        这些早期会话未记录所属租户，仅本人可以导出问答文字。请在目标租户新建会话继续使用。
+      </p>
+      {error ? (
+        <Alert type="error" showIcon title={error}
+          action={<Button onClick={() => setRetry(n => n + 1)}>重新加载</Button>} />
+      ) : (
+        <Table loading={loading} rowKey="id" dataSource={rows.slice(0, size)} pagination={false}
+          scroll={{ x: 480 }} columns={[
+            { title: '会话', render: (_, row) => row.title || '未命名会话', ellipsis: true },
+            { title: '更新时间', render: (_, row) => new Date(row.updated_at).toLocaleDateString(), width: 140 },
+            { title: '操作', width: 132, render: (_, row) => (
+              <Button loading={row.id === downloading} disabled={!!downloading && row.id !== downloading}
+                onClick={() => void download(row.id)}>导出 JSON</Button>
+            ) },
+          ]} />
+      )}
+      {(page > 0 || rows.length > size) && (
+        <div className="mt-4 flex justify-end gap-2">
+          <Button disabled={loading || !page} onClick={() => setPage(page - 1)}>上一页</Button>
+          <Button disabled={loading || rows.length <= size} onClick={() => setPage(page + 1)}>下一页</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
 
 function ProfileSettings() {
   const { message } = App.useApp();
@@ -132,17 +202,10 @@ function ProfileSettings() {
     }
   };
 
-  if (initLoading) {
-    return (
-      <div className="flex justify-center py-16">
-        <Spin size="large" />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6">
-      <Card title="账户信息" extra={<Text type="secondary">更新您的账户详情。</Text>}>
+      {initLoading && <div className="flex justify-center py-8"><Spin size="large" /></div>}
+      <Card hidden={initLoading} title="账户信息" extra={<Text type="secondary">更新您的账户详情。</Text>}>
         <Form form={profileForm} layout="vertical" onFinish={handleProfileSave}>
           <Form.Item name="username" label="用户名">
             <Input placeholder="alice" />
@@ -161,6 +224,7 @@ function ProfileSettings() {
         </Form>
       </Card>
 
+      <ConversationArchive />
       <Card title="修改密码" extra={<Text type="secondary">更新您的密码。</Text>}>
         <Form form={passwordForm} layout="vertical" onFinish={handlePasswordSave}>
           <Form.Item name="currentPassword" label="当前密码" rules={[{ required: true, message: '请输入当前密码' }]}>

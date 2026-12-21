@@ -43,19 +43,19 @@ REGISTRY = [
     (MessageOut, Message, set()),
     (CronJobOut, CronJob, set()),
     (CronJobRunOut, CronJobRun, {"job_name"}),  # LEFT JOIN CronJob.name 跨表填充
-    (ChannelOut, ChannelConfig, {"webhook_url"}),  # Computed by _channel_to_dict.
+    (ChannelOut, ChannelConfig, {"webhook_url", "bindings_count", "jobs_count"}),  # Computed by _channel_to_dict.
     (ChannelBindingOut, ChannelBinding, set()),
     (
         AgentOut, Agent,
         {"model_name", "skill_ids", "knowledge_base_ids", "graph_knowledge_base_ids",
          "parent_ids", "child_ids", "children_count", "can_edit", "cloud_browser_enabled"},
     ),
-    (MCPServerOut, MCPServer, {"tools_count", "tools"}),
+    (MCPServerOut, MCPServer, {"tools_count", "tools", "can_edit", "configured_prefix"}),
     (PetPackageOut, PetPackage, {"spritesheet_url"}),
     (UserPetOut, UserPet, {"package", "agent", "actions"}),
     (DelegationOut, Delegation, {"parent_agent_name", "child_agent_name"}),
     (KnowledgeBaseOut, KnowledgeBase, {"can_edit"}),
-    (RemoteToolOut, RemoteTool, {"auth_config_masked"}),
+    (RemoteToolOut, RemoteTool, {"auth_config_masked", "can_edit"}),
     (MemoryOut, Memory, {"metadata"}),  # schema name differs from the "meta" column attr
 ]
 

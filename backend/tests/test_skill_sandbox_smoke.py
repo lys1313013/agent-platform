@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from agent_platform.core.config import settings
+from agent_platform.core.execution_scope import bind_execution_scope
 from agent_platform.db.models import Workspace
 from agent_platform.sandbox import SandboxManager
 from agent_platform.skills.contracts import SkillError
@@ -25,8 +26,13 @@ pytestmark = [pytest.mark.postgres, pytest.mark.skipif(os.environ.get("SKILL_DOC
 async def test_real_package_survives_source_deletion_and_sandbox_recreation(db_session, engine, monkeypatch):
     # Never discover or reclaim an existing user's sandbox namespace.
     monkeypatch.setattr(settings.sandbox, "namespace", f"codex-skill-smoke-{uuid4().hex[:8]}")
-    uid, wid, sid = uuid4(), uuid4(), uuid4()
-    db_session.add(Workspace(id=wid, user_id=uid, name="Skill test", slug="default", is_default=True))
+    uid, wid, sid, tenant_id = uuid4(), uuid4(), uuid4(), uuid4()
+    with bind_execution_scope(uid, tenant_id):
+        await _exercise_package(db_session, engine, uid, wid, sid, tenant_id)
+
+
+async def _exercise_package(db_session, engine, uid, wid, sid, tenant_id):
+    db_session.add(Workspace(id=wid, user_id=uid, tenant_id=tenant_id, name="Skill test", slug="default", is_default=True))
     await db_session.commit()
     manager, storage = SandboxManager(WorkspaceStorage(ObjectStorage())), SkillStorage()
     sandbox = await manager.get_or_create(str(uid), str(sid), str(wid), "default")

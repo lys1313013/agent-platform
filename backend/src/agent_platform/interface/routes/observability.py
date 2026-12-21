@@ -1,11 +1,8 @@
-"""Observability routes: /api/observability (admin).
-
-Queries the observability detail/pre-aggregated tables written by
-``observation/recorder.py``.  All endpoints require an admin/superadmin role.
-"""
+"""Personal trace views and explicitly authorized tenant metrics."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
@@ -15,7 +12,8 @@ from pydantic import BaseModel
 from sqlalchemy import and_, case, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.auth.dependencies import CurrentUser
+from agent_platform.auth.dependencies import CurrentUser, DbSession
+from agent_platform.auth.permissions import require_tenant_admin
 from agent_platform.db.connection import get_db
 from agent_platform.db.models import (
     Agent,
@@ -30,19 +28,29 @@ from agent_platform.db.models import (
 router = APIRouter(prefix="/api/observability", tags=["observability"])
 
 
-def _require_admin(user: User) -> None:
-    if user.role not in {"admin", "superadmin"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required",
-        )
+@dataclass(frozen=True)
+class ObservationScope:
+    id: UUID
+    tenant_id: UUID
+    tenant_wide: bool
 
 
-def _scope(user: User, model) -> list:
-    """Tenant admins see only their tenant; superadmins see the whole platform."""
-    if user.role == "superadmin":
-        return []
-    return [model.tenant_id == user.tenant_id]
+async def observation_scope(
+    user: CurrentUser, db: DbSession, scope: Literal["mine", "tenant"] = "mine",
+) -> ObservationScope:
+    if scope == "tenant":
+        await require_tenant_admin(db, user.id, user.tenant_id)
+    return ObservationScope(user.id, user.tenant_id, scope == "tenant")
+
+
+Observer = Annotated[ObservationScope, Depends(observation_scope)]
+
+
+def _scope(user: ObservationScope, model) -> list:
+    filters = [model.tenant_id == user.tenant_id]
+    if not user.tenant_wide:
+        filters.append(model.user_id == user.id)
+    return filters
 
 
 # ---- Time helpers ----
@@ -197,13 +205,12 @@ class QualityOut(BaseModel):
 
 @router.get("/overview", response_model=OverviewOut)
 async def get_overview(
-    user: CurrentUser,
+    user: Observer,
     db: Annotated[AsyncSession, Depends(get_db)],
     window: str = Query(default="24h", pattern="^(1h|24h|7d)$"),
     start_at: datetime | None = Query(default=None, alias="start"),
     end_at: datetime | None = Query(default=None, alias="end"),
 ) -> OverviewOut:
-    _require_admin(user)
     start, end = _resolve_range(window, start_at, end_at)
 
     def _in_range(col, model):
@@ -296,7 +303,7 @@ async def get_overview(
 
 @router.get("/traces", response_model=TracePage)
 async def list_traces(
-    user: CurrentUser,
+    user: Observer,
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -309,7 +316,6 @@ async def list_traces(
     start_at: datetime | None = Query(default=None, alias="start"),
     end_at: datetime | None = Query(default=None, alias="end"),
 ) -> TracePage:
-    _require_admin(user)
     start, end = _resolve_range(window, start_at, end_at)
 
     conds = _scope(user, AgentTraceLog)
@@ -345,7 +351,7 @@ async def list_traces(
         items=[
             TraceItem(
                 trace_id=r[0].trace_id,
-                session_id=r[0].session_id,
+                session_id=r[0].session_id if r[0].user_id == user.id else None,
                 agent_id=r[0].agent_id,
                 status=r[0].status,
                 iteration_count=r[0].iteration_count,
@@ -353,8 +359,8 @@ async def list_traces(
                 total_tokens=r[0].total_tokens,
                 duration_ms=r[0].duration_ms,
                 created_at=r[0].created_at,
-                session_title=r[1],
-                agent_name=r[2],
+                session_title=r[1] if r[0].user_id == user.id else None,
+                agent_name=r[2] if r[0].user_id == user.id else None,
             )
             for r in rows
         ],
@@ -365,11 +371,10 @@ async def list_traces(
 @router.get("/traces/{trace_id}")
 async def get_trace(
     trace_id: UUID,
-    user: CurrentUser,
+    user: Observer,
     db: Annotated[AsyncSession, Depends(get_db)],
     include_children: bool = False,
 ) -> dict:
-    _require_admin(user)
     trace_query = select(AgentTraceLog, Agent.name).outerjoin(
         Agent, and_(Agent.id == AgentTraceLog.agent_id, Agent.tenant_id == AgentTraceLog.tenant_id),
     )
@@ -405,7 +410,7 @@ async def get_trace(
     llm_calls = (
         (await db.execute(
             select(LLMCallLog).where(
-                LLMCallLog.trace_id.in_(trace_ids), *_scope(user, LLMCallLog),
+                LLMCallLog.trace_id.in_(trace_ids), LLMCallLog.user_id == trace.user_id, *_scope(user, LLMCallLog),
             )
             .order_by(LLMCallLog.call_order)
         )).scalars().all()
@@ -413,7 +418,7 @@ async def get_trace(
     tool_calls = (
         (await db.execute(
             select(ToolCallLog).where(
-                ToolCallLog.trace_id.in_(trace_ids), *_scope(user, ToolCallLog),
+                ToolCallLog.trace_id.in_(trace_ids), ToolCallLog.user_id == trace.user_id, *_scope(user, ToolCallLog),
             )
             .order_by(ToolCallLog.call_order)
         )).scalars().all()
@@ -424,16 +429,25 @@ async def get_trace(
         # The drawer needs timestamps and relationship ids to explain a trace.
         # Only the internal row primary key is presentation noise.
         d.pop("id", None)
+        if trace.user_id != user.id:
+            permitted = {
+                "trace_id", "root_trace_id", "parent_tool_span_id", "agent_id", "status", "created_at",
+                "iteration", "iteration_count", "call_order", "tool_call_count", "llm_call_count",
+                "duration_ms", "ttft_ms", "total_tokens", "prompt_tokens", "completion_tokens",
+                "cache_read_tokens", "cache_creation_tokens", "provider", "model", "final_status",
+                "is_error", "error_type", "is_compressed", "saved_tokens", "hit_max_iterations",
+            }
+            return {k: v for k, v in d.items() if k in permitted}
         return d
 
     result = {
-        "trace": {**_as_dict(trace), "agent_name": agent_name},
+        "trace": {**_as_dict(trace), "agent_name": agent_name if trace.user_id == user.id else None},
         "llm_calls": [_as_dict(c) for c in llm_calls],
         "tool_calls": [{**_as_dict(t), "span_id": t.id} for t in tool_calls],
     }
     if include_children:
         result["child_traces"] = [
-            {**_as_dict(child), "agent_name": name} for child, name in children
+            {**_as_dict(child), "agent_name": name if trace.user_id == user.id else None} for child, name in children
         ]
     return result
 
@@ -443,7 +457,7 @@ async def get_trace(
 
 @router.get("/stats", response_model=list[DistributionItem])
 async def get_stats(
-    user: CurrentUser,
+    user: Observer,
     db: Annotated[AsyncSession, Depends(get_db)],
     by: Literal["model", "agent", "user", "tenant"] = Query(default="model"),
     metric: Literal["tokens", "duration", "error", "count"] = Query(default="tokens"),
@@ -451,7 +465,6 @@ async def get_stats(
     start_at: datetime | None = Query(default=None, alias="start"),
     end_at: datetime | None = Query(default=None, alias="end"),
 ) -> list[DistributionItem]:
-    _require_admin(user)
     start, end = _resolve_range(window, start_at, end_at)
 
     if by == "model":
@@ -535,7 +548,11 @@ async def get_stats(
         }[by]
         label_rows = (
             await db.execute(
-                select(id_col, name_col).where(id_col.in_(keys))
+                select(id_col, name_col).where(id_col.in_(keys), *(
+                    [Agent.tenant_id == user.tenant_id,
+                     (Agent.visibility == "tenant") | (Agent.created_by == user.id)]
+                    if by == "agent" else []
+                ))
             )
         ).all()
         labels = {r[0]: r[1] for r in label_rows}
@@ -571,7 +588,7 @@ def _sort_distribution(items: list[DistributionItem], metric: str) -> list[Distr
 
 @router.get("/tool-ranking", response_model=list[ToolRankItem])
 async def get_tool_ranking(
-    user: CurrentUser,
+    user: Observer,
     db: Annotated[AsyncSession, Depends(get_db)],
     metric: Literal["duration", "error", "count", "tokens"] = Query(default="count"),
     top: int = Query(default=20, ge=1, le=100),
@@ -579,7 +596,6 @@ async def get_tool_ranking(
     start_at: datetime | None = Query(default=None, alias="start"),
     end_at: datetime | None = Query(default=None, alias="end"),
 ) -> list[ToolRankItem]:
-    _require_admin(user)
     start, end = _resolve_range(window, start_at, end_at)
     conds = [
         ToolCallLog.created_at >= start,
@@ -635,14 +651,13 @@ async def get_tool_ranking(
 @router.get("/tools/{tool}/trend", response_model=list[ToolTrendPoint])
 async def get_tool_trend(
     tool: str,
-    user: CurrentUser,
+    user: Observer,
     db: Annotated[AsyncSession, Depends(get_db)],
     granularity: Literal["minute", "hour", "day"] = Query(default="hour"),
     window: str = Query(default="24h", pattern="^(1h|24h|7d)$"),
     start_at: datetime | None = Query(default=None, alias="start"),
     end_at: datetime | None = Query(default=None, alias="end"),
 ) -> list[ToolTrendPoint]:
-    _require_admin(user)
     s, e = _resolve_range(window, start_at, end_at)
     step = {
         "minute": timedelta(minutes=1),
@@ -697,13 +712,12 @@ async def get_tool_trend(
 
 @router.get("/quality", response_model=QualityOut)
 async def get_quality(
-    user: CurrentUser,
+    user: Observer,
     db: Annotated[AsyncSession, Depends(get_db)],
     window: str = Query(default="7d", pattern="^(1h|24h|7d)$"),
     start_at: datetime | None = Query(default=None, alias="start"),
     end_at: datetime | None = Query(default=None, alias="end"),
 ) -> QualityOut:
-    _require_admin(user)
     start, end = _resolve_range(window, start_at, end_at)
     _series_bounds(start, end, _bucket_step(window))
 

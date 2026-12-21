@@ -79,9 +79,12 @@ function parseExtraRequestParams(value?: string): Record<string, unknown> | null
 }
 
 export default function ModelManagementPage() {
+  const canManage = useAuthStore((s) => s.permissions.includes('models.manage'));
+  return canManage ? <ModelManagementContent /> : <Navigate to="/" replace />;
+}
+
+function ModelManagementContent() {
   const { message } = App.useApp();
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
 
   // Track which providers have their model list expanded
   const [expandedProviders, setExpandedProviders] = useState<Set<string>>(new Set());
@@ -342,11 +345,6 @@ export default function ModelManagementPage() {
       setImportLoading(false);
     }
   };
-
-  // Redirect non-admin users
-  if (!isAdmin) {
-    return <Navigate to="/" replace />;
-  }
 
   return (
     <div className="flex-1 overflow-y-auto">

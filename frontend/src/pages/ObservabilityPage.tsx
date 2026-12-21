@@ -277,11 +277,11 @@ function TracesTab({ range, standalone = false }: { range: ObsRangeQuery; standa
   useEffect(() => {
     if (!selectedTrace) return;
     const request = ++detailRequest.current;
-    observabilityApi.trace(selectedTrace, standalone)
+    observabilityApi.trace(selectedTrace, standalone, range.scope)
       .then(data => { if (request === detailRequest.current) setDetailResult({ id: selectedTrace, data }); })
       .catch(() => { if (request === detailRequest.current) setDetailResult({ id: selectedTrace, data: null }); });
     return () => { detailRequest.current += 1; };
-  }, [selectedTrace, standalone]);
+  }, [selectedTrace, standalone, range.scope]);
 
   const openDetail = (traceId: string) => updateQuery({ trace: traceId });
   const search = (value: string) => {
@@ -538,9 +538,10 @@ function QualityTab({ range }: { range: ObsRangeQuery }) {
 }
 
 export default function ObservabilityPage({ traceOnly = false }: { traceOnly?: boolean }) {
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
+  const canViewTenant = useAuthStore(s => s.permissions.includes('usage.tenant'));
+  const canView = useAuthStore(s => s.permissions.includes('usage.personal'));
   const [params, updateQuery] = usePageQuery();
+  const scope = canViewTenant && params.get('scope') === 'tenant' ? 'tenant' : 'mine';
   const rangeMode = queryChoice<ObsWindow | 'custom'>(params.get('window'), ['1h', '24h', '7d', 'custom'], '24h');
   const setRangeMode = (value: ObsWindow | 'custom') => updateQuery({ window: value, page: null });
   const [defaultRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().subtract(24, 'hour'), dayjs()]);
@@ -553,22 +554,25 @@ export default function ObservabilityPage({ traceOnly = false }: { traceOnly?: b
   const setTab = (value: string) => updateQuery({ tab: value });
   const isDark = useThemeStore((s) => s.resolvedTheme()) === 'dark';
   const range = useMemo<ObsRangeQuery>(() => {
-    if (rangeMode !== 'custom') return { window: rangeMode };
+    if (rangeMode !== 'custom') return { window: rangeMode, scope };
     const hours = customRange[1].diff(customRange[0], 'hour', true);
     const bucketWindow: ObsWindow = hours <= 2 ? '1h' : hours <= 36 ? '24h' : '7d';
     return {
-      window: bucketWindow,
+      window: bucketWindow, scope,
       start: customRange[0].toISOString(),
       end: customRange[1].toISOString(),
     };
-  }, [customRange, rangeMode]);
+  }, [customRange, rangeMode, scope]);
 
-  if (!isAdmin) return <Result status="403" title="403" subTitle="需要管理员权限访问此页面" />;
+  if (!canView) return <Result status="403" title="403" subTitle="当前租户不可用" />;
   return (
-    <div className={`obs-page${isDark ? ' obs-page--dark' : ''}`}>
+    <div key={scope} className={`obs-page${isDark ? ' obs-page--dark' : ''}`}>
       <div className="obs-page-header">
         <div><Title level={3}>{traceOnly ? '执行追踪' : '大模型可观测性'}</Title><Text type="secondary">{traceOnly ? '查看每次执行的模型调用、工具耗时和 Agent 委派' : '从模型请求到工具执行，定位性能、错误与上下文消耗'}</Text></div>
         <div className="obs-time-control">
+          {canViewTenant && <Segmented value={scope} options={[
+            { label: '我的', value: 'mine' }, { label: '本租户', value: 'tenant' },
+          ]} onChange={v => updateQuery({ scope: v, trace: null, page: null })} />}
           <Segmented value={rangeMode} onChange={(v) => setRangeMode(v as ObsWindow | 'custom')} options={[
             { label: '近 1 小时', value: '1h' },
             { label: '近 24 小时', value: '24h' },

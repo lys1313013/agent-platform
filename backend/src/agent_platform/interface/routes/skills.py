@@ -22,7 +22,7 @@ from agent_platform.db.connection import get_db
 from agent_platform.db.models import Skill
 from agent_platform.interface.headers import attachment_disposition
 from agent_platform.skills.contracts import SkillError
-from agent_platform.skills.service import SkillService
+from agent_platform.skills.service import SkillService, skill_filter
 from agent_platform.skills.sh_client import (
     SkillsShError,
     fetch_skill,
@@ -44,6 +44,17 @@ class SkillRoute(APIRoute):
         return handler
 
 
+async def skill_management_db(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+    db.info["skill_management"] = (user.id, user.tenant_id)
+    try:
+        yield db
+    finally:
+        db.info.pop("skill_management", None)
+
+
+SkillDB = Annotated[AsyncSession, Depends(skill_management_db)]
+
+
 router = APIRouter(prefix="/api/skills", tags=["skills"], route_class=SkillRoute)
 
 # ---- File validation constants ----
@@ -56,6 +67,7 @@ VALID_FILE_TYPES = {"script", "reference", "asset"}
 
 
 class SkillOut(BaseModel):
+    can_edit: bool = True
     provenance: dict = Field(default_factory=dict)
     verification: dict = Field(default_factory=dict)
     id: UUID
@@ -78,11 +90,13 @@ class SkillOut(BaseModel):
     model_config = {"from_attributes": True}
 
     @classmethod
-    def from_model(cls, s: Skill) -> SkillOut:
+    def from_model(cls, s: Skill, viewer: UUID | None = None) -> SkillOut:
+        own = viewer is None or s.user_id == viewer
         return cls(
             id=s.id,
-            provenance=s.provenance or {},
-            verification=s.verification or {},
+            can_edit=own,
+            provenance=(s.provenance or {}) if own else {},
+            verification=(s.verification or {}) if own else {},
             name=s.name,
             description=s.description,
             content=s.content,
@@ -163,6 +177,7 @@ class SkillVersionOut(BaseModel):
 
 
 class SkillSearchResult(BaseModel):
+    can_edit: bool = True
     provenance: dict = Field(default_factory=dict)
     verification: dict = Field(default_factory=dict)
     is_public: bool = False
@@ -251,7 +266,7 @@ async def _lookup_installs(source: str, skill_id: str) -> int | None:
 @router.get("/search", response_model=list[SkillSearchResult])
 async def search_skills(
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
     q: str = Query(..., min_length=1, max_length=500),
     category: str | None = Query(default=None),
     top_k: int = Query(default=10, ge=1, le=50),
@@ -263,8 +278,9 @@ async def search_skills(
     return [
         SkillSearchResult(
             id=s.id,
-            provenance=s.provenance or {},
-            verification=s.verification or {},
+            can_edit=s.user_id == user.id,
+            provenance=(s.provenance or {}) if s.user_id == user.id else {},
+            verification=(s.verification or {}) if s.user_id == user.id else {},
             is_public=s.is_public,
             name=s.name,
             description=s.description,
@@ -283,7 +299,7 @@ async def search_skills(
 @router.get("", response_model=SkillListResponse)
 async def list_skills(
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
     category: str | None = Query(default=None),
     is_active: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
@@ -294,7 +310,7 @@ async def list_skills(
         db, user.id, category=category, is_active=is_active, limit=limit, offset=offset
     )
 
-    count_stmt = select(func.count()).select_from(Skill).where(Skill.user_id == user.id)
+    count_stmt = select(func.count()).select_from(Skill).where(skill_filter(user.id, user.tenant_id, shared=True))
     if category:
         count_stmt = count_stmt.where(Skill.category == category)
     if is_active is not None:
@@ -303,7 +319,7 @@ async def list_skills(
     total = total_result.scalar()
 
     return SkillListResponse(
-        items=[SkillOut.from_model(s) for s in skills],
+        items=[SkillOut.from_model(s, user.id) for s in skills],
         total=total,
         category=category,
     ).model_dump(mode="json")
@@ -370,7 +386,7 @@ async def skills_sh_resolve(
 async def skills_sh_import(
     req: SkillsShImportRequest,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> dict:
     """Import skills from skills.sh by fetching their GitHub folders."""
     storage = _get_storage()
@@ -411,7 +427,7 @@ async def skills_sh_import(
 @router.post("/import", response_model=SkillOut, status_code=201)
 async def import_skill(
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
     file: UploadFile = File(...),
 ) -> dict:
     """Import a skill from a zip file.
@@ -503,14 +519,14 @@ async def import_skill(
         files=file_entries if file_entries else None,
     )
     await db.commit()
-    return SkillOut.from_model(skill).model_dump(mode="json")
+    return SkillOut.from_model(skill, user.id).model_dump(mode="json")
 
 
 @router.post("", response_model=SkillOut, status_code=201)
 async def create_skill(
     req: SkillCreate,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> dict:
     """Create a new skill."""
     storage = _get_storage()
@@ -527,20 +543,36 @@ async def create_skill(
         files=[f.entry() for f in req.files],
     )
     await db.commit()
-    return SkillOut.from_model(skill).model_dump(mode="json")
+    return SkillOut.from_model(skill, user.id).model_dump(mode="json")
+
+
+class ArchivedSkillOut(BaseModel):
+    id: UUID
+    name: str
+    version: int
+    updated_at: datetime
+
+
+@router.get("/archive", response_model=list[ArchivedSkillOut])
+async def list_archived_skills(user: CurrentUser, db: SkillDB) -> list[dict]:
+    """Owner-only exports. Legacy skills cannot be used or shared by guessing a tenant."""
+    rows = await db.execute(select(Skill.id, Skill.name, Skill.version, Skill.updated_at)
+                            .where(Skill.user_id == user.id, Skill.tenant_id.is_(None))
+                            .order_by(Skill.updated_at.desc(), Skill.id))
+    return [dict(row) for row in rows.mappings()]
 
 
 @router.get("/{skill_id}", response_model=SkillOut)
 async def get_skill(
     skill_id: UUID,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> dict:
     """Get a single skill by ID."""
-    skill = await SkillService.get_skill(db, skill_id, user.id)
+    skill = await SkillService.get_skill(db, skill_id, user.id, shared=True)
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
-    return SkillOut.from_model(skill).model_dump(mode="json")
+    return SkillOut.from_model(skill, user.id).model_dump(mode="json")
 
 
 @router.put("/{skill_id}", response_model=SkillOut)
@@ -548,7 +580,7 @@ async def update_skill(
     skill_id: UUID,
     req: SkillUpdate,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> dict:
     """Update a skill. Automatically archives current version."""
     storage = _get_storage()
@@ -572,14 +604,14 @@ async def update_skill(
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
     await db.commit()
-    return SkillOut.from_model(skill).model_dump(mode="json")
+    return SkillOut.from_model(skill, user.id).model_dump(mode="json")
 
 
 @router.delete("/{skill_id}", status_code=204)
 async def delete_skill(
     skill_id: UUID,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> None:
     """Delete a skill and all its MinIO zips."""
     storage = _get_storage()
@@ -593,7 +625,7 @@ async def delete_skill(
 async def list_versions(
     skill_id: UUID,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> list[dict]:
     """List version history for a skill."""
     versions = await SkillService.list_versions(db, skill_id, user.id)
@@ -610,7 +642,7 @@ async def get_version(
     skill_id: UUID,
     version: int,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> dict:
     """Get a specific version's content."""
     storage = _get_storage()
@@ -634,10 +666,13 @@ async def get_version(
 async def download_skill(
     skill_id: UUID,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> StreamingResponse:
-    """Download the current version's zip file."""
-    skill = await SkillService.get_skill(db, skill_id, user.id)
+    """Owners may export a current or legacy package. Sharing does not confer export rights."""
+    skill = await db.scalar(select(Skill).where(
+        Skill.id == skill_id, Skill.user_id == user.id,
+        (Skill.tenant_id == user.tenant_id) | Skill.tenant_id.is_(None),
+    ))
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
 
@@ -709,7 +744,7 @@ def _validate_file(filename: str, data: bytes, file_type: str) -> None:
 async def upload_skill_files(
     skill_id: UUID,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
     files: list[UploadFile] = File(...),
     file_type: str = Form("script"),
     descriptions: str = Form("[]"),
@@ -776,7 +811,7 @@ async def upload_skill_files(
 async def list_skill_files(
     skill_id: UUID,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> list[dict]:
     """List all files in a skill."""
     skill = await SkillService.get_skill(db, skill_id, user.id)
@@ -791,7 +826,7 @@ async def delete_skill_file(
     file_path: str,
     expected_version: int,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> None:
     """Remove a specific file from a skill.
 
@@ -816,7 +851,7 @@ async def download_skill_file(
     skill_id: UUID,
     file_path: str,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: SkillDB,
 ) -> StreamingResponse:
     """Download a specific file from a skill's zip.
 
@@ -863,7 +898,7 @@ async def download_skill_file(
 
 @router.get("/{skill_id}/versions/{version}/download")
 async def download_skill_version(skill_id: UUID, version: int, user: CurrentUser,
-                                 db: Annotated[AsyncSession, Depends(get_db)]) -> StreamingResponse:
+                                 db: SkillDB) -> StreamingResponse:
     ver = await SkillService.get_version(db, skill_id, version, user.id)
     if not ver:
         raise HTTPException(status_code=404, detail="Version not found")

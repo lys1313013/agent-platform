@@ -1,5 +1,8 @@
+import { ResourceScope } from '@/components/ResourceScope';
+import { resourceScope } from '@/lib/resourceScope';
+import { getUserId } from '@/lib/auth';
 import { errorMessage, isFormValidationError } from '@/lib/errors';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ApiOutlined,
   PlusOutlined,
@@ -13,6 +16,7 @@ import {
 } from '@ant-design/icons';
 import {
   Form,
+  Segmented,
   Input,
   Select,
   Button,
@@ -31,11 +35,10 @@ import {
   Switch,
   Table,
 } from 'antd';
-import { channelBindingsApi, agentsApi, channelsApi, toolsApi, usersApi } from '@/lib/api';
-import type { AdminUser } from '@/lib/api';
-import type { Agent, Channel, ChannelBinding, ChannelMode, ChannelType, ToolInfo } from '@/lib/types';
+import { channelBindingsApi, agentsApi, channelsApi, toolsApi } from '@/lib/api';
+import type { Agent, Channel, ChannelOption, ChannelBinding, ChannelMode, ChannelType, ToolInfo } from '@/lib/types';
 import { useAuthStore } from '@/stores/authStore';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 
 const { Text, Paragraph } = Typography;
@@ -68,16 +71,28 @@ const SECRET_INPUT_PROPS = {
 } as const;
 
 export default function ChannelsPage() {
+  const canUse = useAuthStore((s) => s.permissions.includes('resources.own'));
+  return canUse ? <ChannelsPageContent /> : <Navigate to="/" replace />;
+}
+
+function ChannelsPageContent() {
   const { message } = App.useApp();
-  const navigate = useNavigate();
-  const role = useAuthStore((s) => s.role);
-  const isAdmin = role === 'admin' || role === 'superadmin';
+  const [params] = useSearchParams();
+  const [view, setView] = useState('mine');
+  const [available, setAvailable] = useState<ChannelOption[]>([]);
+  const [mine, setMine] = useState<ChannelBinding[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(true);
+  const [unbinding, setUnbinding] = useState<string | null>(null);
+  const admin = useAuthStore(s => s.permissions.includes('resources.manage'));
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [agentsLoading, setAgentsLoading] = useState(true);
+  const [agentsError, setAgentsError] = useState('');
   const [tools, setTools] = useState<ToolInfo[]>([]);
-  const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState('');
+  const [directoryError, setDirectoryError] = useState('');
   const [actingChannelId, setActingChannelId] = useState<string | null>(null);
   const [deletingChannelId, setDeletingChannelId] = useState<string | null>(null);
 
@@ -92,38 +107,79 @@ export default function ChannelsPage() {
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [webhookChannelType, setWebhookChannelType] = useState<ChannelType>('feishu');
 
-  const [bindingsChannel, setBindingsChannel] = useState<Channel | null>(null);
+  const [bindingsChannel, setBindingsChannel] = useState<Pick<Channel, 'name' | 'id' | 'status'> | null>(null);
   const [bindings, setBindings] = useState<ChannelBinding[]>([]);
   const [bindingsLoading, setBindingsLoading] = useState(false);
+  const [bindingsError, setBindingsError] = useState('');
+  const bindingRequest = useRef(0);
   const [bindForm] = Form.useForm();
   const [bindingSaving, setBindingSaving] = useState(false);
 
+  const refreshDirectory = useCallback(async () => {
+    setDirectoryLoading(true);
+    setDirectoryError('');
+    try {
+      const [options, ownBindings] = await Promise.all([channelsApi.available(), channelBindingsApi.list()]);
+      setAvailable(options);
+      setMine(ownBindings);
+    } catch (err) {
+      setDirectoryError(errorMessage(err, '加载可用渠道失败'));
+    } finally { setDirectoryLoading(false); }
+  }, []);
+
   const fetchData = useCallback(async () => {
+    void refreshDirectory();
+    setListError('');
     setLoading(true);
     try {
       // 主列表数据先行加载，渠道列表不依赖下拉选项数据
       const channelList = await channelsApi.list();
       setChannels(channelList);
     } catch (err) {
-      message.error(`加载渠道失败：${errorMessage(err)}`);
+      setListError(errorMessage(err, '请稍后重试'));
     } finally {
       setLoading(false);
     }
 
-    // 次要数据（Agent/工具/用户下拉选项）并行加载，失败兜底为空数组，不阻塞主内容
-    const [agentList, toolList, userList] = await Promise.all([
-      agentsApi.list().catch(() => [] as Agent[]),
-      toolsApi.list().catch(() => [] as ToolInfo[]),
-      isAdmin ? usersApi.list().catch(() => [] as AdminUser[]) : Promise.resolve([] as AdminUser[]),
-    ]);
-    setAgents(agentList);
-    setTools(toolList);
-    setUsers(userList);
-  }, [message, isAdmin]);
+  }, [refreshDirectory]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  const loadAgents = useCallback(async () => {
+    setAgentsLoading(true);
+    setAgentsError('');
+    try {
+      setAgents(await agentsApi.list());
+    } catch (err) {
+      setAgents([]);
+      setAgentsError(errorMessage(err, '智能体加载失败'));
+    } finally {
+      setAgentsLoading(false);
+    }
+  }, []);
 
+  useEffect(() => {
+    void fetchData();
+    void loadAgents();
+    toolsApi.list().then(setTools).catch(() => setTools([]));
+  }, [fetchData, loadAgents]);
 
+  const requestedId = params.get('agent');
+  const requestedAgent = agents.find(a => a.id === requestedId && a.can_edit && a.is_active);
+  useEffect(() => {
+    // The user may open the form before the agent list arrives.
+    if (modalOpen && !editingChannel && requestedAgent && !form.getFieldValue('agent_id')) {
+      form.setFieldValue('agent_id', requestedAgent.id);
+    }
+  }, [modalOpen, editingChannel, requestedAgent, form]);
+
+  const bindingCounts = new Map<string, number>();
+  for (const binding of mine) {
+    if (!binding.channel_id) continue;
+    bindingCounts.set(binding.channel_id, (bindingCounts.get(binding.channel_id) ?? 0) + 1);
+  }
+  const displayChannels = channels.filter(channel => view === 'public' ? channel.tenant_owned : !channel.tenant_owned);
+  const directory = view === 'shared' ? available.filter(item => !item.is_mine) : available.filter(item => mine.some(b => b.channel_id === item.id));
+  const directoryView = view === 'shared' || view === 'bindings';
+  const loadError = directoryView ? directoryError : listError;
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 
   const openModal = (channel?: Channel) => {
@@ -133,6 +189,7 @@ export default function ChannelsPage() {
       setChannelType(channel.channel_type);
       form.setFieldsValue({
         name: channel.name,
+        visibility: channel.visibility === 'legacy' ? 'legacy' : channel.tenant_owned ? 'public' : channel.visibility,
         channel_type: channel.channel_type,
         agent_id: channel.agent_id,
         app_id: channel.app_id,
@@ -151,6 +208,8 @@ export default function ChannelsPage() {
       form.resetFields();
       form.setFieldsValue({
         channel_type: 'feishu',
+        visibility: view === 'public' ? 'public' : 'private',
+        agent_id: requestedAgent?.id,
         mode: 'websocket',
         enable_streaming: true,
         tool_blacklist: [],
@@ -168,14 +227,16 @@ export default function ChannelsPage() {
   };
 
   const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
     try {
       const values = await form.validateFields();
-      setSaving(true);
 
       if (editingChannel) {
         const payload: Record<string, unknown> = {
           name: values.name,
-          agent_id: values.agent_id,
+          ...(values.visibility !== 'legacy' && resourceScope(values.visibility, true)),
+          ...(values.agent_id !== editingChannel.agent_id && { agent_id: values.agent_id }),
           app_id: values.app_id,
           mode: isWecomBot ? 'websocket' : isWecom ? 'webhook' : values.mode,
           enable_streaming: values.enable_streaming,
@@ -199,9 +260,10 @@ export default function ChannelsPage() {
           payload.verification_token = values.verification_token;
         }
         await channelsApi.update(editingChannel.id, payload);
-        message.success('渠道已更新；如修改了凭证或连接模式，需重新启用');
+        message.success('渠道已更新。如修改了凭证或连接模式，请重新启用');
       } else {
         const channel = await channelsApi.create({
+          ...resourceScope(values.visibility, false),
           name: values.name,
           channel_type: values.channel_type,
           agent_id: values.agent_id,
@@ -214,6 +276,7 @@ export default function ChannelsPage() {
           tool_blacklist: values.tool_blacklist ?? [],
           extra_config: isWecom ? { agentid: Number(values.agentid) } : undefined,
         });
+        setView(channel.tenant_owned ? 'public' : 'mine');
         if (channel.status === 'enabled') {
           message.success('渠道已创建并启用');
           if (channel.webhook_url) {
@@ -278,27 +341,32 @@ export default function ChannelsPage() {
     }
   };
 
-  const openBindings = async (channel: Channel) => {
+  const openBindings = async (channel: Pick<Channel, 'id' | 'name' | 'status'>) => {
+    const request = ++bindingRequest.current;
+    setBindingsError('');
     setBindingsChannel(channel);
     setBindings([]);
     bindForm.resetFields();
     setBindingsLoading(true);
     try {
-      setBindings(await channelsApi.bindings(channel.id));
+      const result = await channelsApi.bindings(channel.id);
+      if (request === bindingRequest.current) setBindings(result);
     } catch (err) {
-      message.error(`加载绑定列表失败：${errorMessage(err)}`);
+      if (request === bindingRequest.current) setBindingsError(errorMessage(err, '加载绑定列表失败'));
     } finally {
-      setBindingsLoading(false);
+      if (request === bindingRequest.current) setBindingsLoading(false);
     }
   };
 
   const handleBind = async ({ code }: { code: string }) => {
-    if (!bindingsChannel) return;
+    if (!bindingsChannel || bindingSaving) return;
+    const request = bindingRequest.current;
     setBindingSaving(true);
     try {
       const result = await channelBindingsApi.bind(bindingsChannel.id, code.trim());
       message.success(result.message);
-      await openBindings(bindingsChannel);
+      if (request === bindingRequest.current) await openBindings(bindingsChannel);
+      void fetchData();
     } catch (err) {
       message.error(errorMessage(err, '绑定失败'));
     } finally {
@@ -307,13 +375,17 @@ export default function ChannelsPage() {
   };
 
   const handleUnbind = async (binding: ChannelBinding) => {
+    if (unbinding) return;
+    const request = bindingRequest.current;
+    setUnbinding(binding.id);
     try {
       await channelBindingsApi.unbind(binding.id);
       message.success('已解绑');
-      if (bindingsChannel) await openBindings(bindingsChannel);
+      void fetchData();
+      if (bindingsChannel && request === bindingRequest.current) await openBindings(bindingsChannel);
     } catch (err) {
       message.error(errorMessage(err, '解绑失败'));
-    }
+    } finally { setUnbinding(null); }
   };
 
   const copyWebhookUrl = () => {
@@ -358,7 +430,7 @@ export default function ChannelsPage() {
               渠道管理
             </h1>
             <Text type="secondary">
-              接入飞书等 IM 渠道，让用户在 IM 中直接与 Agent 对话
+              接入自己的机器人，或绑定共享渠道，在飞书、企微中对话和接收任务通知
             </Text>
           </div>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>
@@ -366,15 +438,41 @@ export default function ChannelsPage() {
           </Button>
         </div>
 
-        {/* Empty state */}
-        {loading ? (
+        <div className="mb-5 overflow-x-auto">
+          <Segmented value={view} onChange={setView} options={[
+            { label: '我的渠道', value: 'mine' },
+            { label: '租户共享', value: 'shared' },
+            { label: '我的绑定', value: 'bindings' },
+            ...(admin ? [{ label: '公共渠道管理', value: 'public' }] : []),
+          ]} />
+        </div>
+        {requestedId && !agentsLoading && !agentsError && (
+          <Alert type={requestedAgent ? 'info' : 'warning'} className="mb-4" showIcon
+            title={requestedAgent ? `点击“添加渠道”将为「${requestedAgent.name}」接入机器人`
+              : '指定智能体不可用，请选择当前租户中有管理权的智能体。'} />
+        )}
+        {loadError ? (
+          <Alert type="error" showIcon title="渠道加载失败" description={loadError}
+            action={<Button onClick={() => void (directoryView ? refreshDirectory() : fetchData())}>重新加载</Button>} />
+        ) : directoryView ? (
+          <Card>
+            <Table<ChannelOption> rowKey="id" loading={directoryLoading} dataSource={directory}
+              scroll={{ x: 530 }} locale={{ emptyText: view === 'bindings' ? '尚未绑定账号，请在我的渠道或租户共享中绑定。' : '暂无共享渠道' }}
+              columns={[
+                { title: '渠道', render: (_, c) => <Space>{c.name}<Tag>{CHANNEL_TYPE_LABEL[c.channel_type]}</Tag></Space> },
+                { title: '状态', render: (_, c) => STATUS_META[c.status]?.label },
+                { title: '我的账号', render: (_, c) => mine.filter(b => b.channel_id === c.id).map(b => b.external_id).join('、') || '未绑定' },
+                { title: '操作', render: (_, c) => <Button onClick={() => void openBindings(c)}>管理绑定</Button> },
+              ]} />
+          </Card>
+        ) : loading ? (
           <div className="flex items-center justify-center py-24">
             <Spin size="large" />
           </div>
-        ) : channels.length === 0 ? (
+        ) : displayChannels.length === 0 ? (
           <Card>
             <Empty
-              description="暂无渠道。添加渠道后，用户可在 IM 中直接与 Agent 对话。"
+              description="添加机器人并绑定本人账号，即可在飞书或企微中对话和接收通知。"
               image={Empty.PRESENTED_IMAGE_SIMPLE}
             >
               <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>
@@ -384,9 +482,10 @@ export default function ChannelsPage() {
           </Card>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {channels.map((channel) => {
+            {displayChannels.map((channel) => {
               const statusInfo = STATUS_META[channel.status] ?? STATUS_META.disabled;
               const modeInfo = MODE_META[channel.mode] ?? MODE_META.websocket;
+              const myAccounts = bindingCounts.get(channel.id) ?? 0;
               return (
                 <Card
                   key={channel.id}
@@ -394,15 +493,14 @@ export default function ChannelsPage() {
                   title={
                     <div className="flex items-center gap-2">
                       <ApiOutlined />
-                      <span className="font-semibold">{channel.name}</span>
-                      <Tag color="cyan">{CHANNEL_TYPE_LABEL[channel.channel_type] ?? channel.channel_type}</Tag>
-                      <Tag color={modeInfo.color}>{modeInfo.label}</Tag>
+                      <span className="min-w-0 truncate font-semibold" title={channel.name}>{channel.name}</span>
+                      <Tag>{channel.visibility === 'legacy' ? '原有绑定' : channel.tenant_owned ? '租户公共' : channel.visibility === 'tenant' ? '已共享' : '私有'}</Tag>
                       <Tag color={statusInfo.color}>{statusInfo.label}</Tag>
                     </div>
                   }
                   extra={
                     <Space size={4}>
-                      {isAdmin && (channel.status === 'enabled' ? (
+                      {channel.status === 'enabled' ? (
                         <Tooltip title="停用">
                           <Button
                             type="text"
@@ -422,15 +520,7 @@ export default function ChannelsPage() {
                             loading={actingChannelId === channel.id}
                           />
                         </Tooltip>
-                      ))}
-                      <Tooltip title="用户绑定">
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<TeamOutlined />}
-                          onClick={() => openBindings(channel)}
-                        />
-                      </Tooltip>
+                      )}
                       <Tooltip title="编辑">
                         <Button
                           type="text"
@@ -439,9 +529,9 @@ export default function ChannelsPage() {
                           onClick={() => openModal(channel)}
                         />
                       </Tooltip>
-                      {isAdmin && <Popconfirm
+                      <Popconfirm
                         title="删除渠道？"
-                        description="将连带删除该渠道的用户绑定与会话映射，且不可恢复。"
+                        description={`关联 ${channel.jobs_count} 个任务、${channel.bindings_count} 个账号。请先解除关联，删除后不可恢复。`}
                         onConfirm={() => handleDelete(channel)}
                         okText="删除"
                         okType="danger"
@@ -451,13 +541,18 @@ export default function ChannelsPage() {
                         <Tooltip title="删除">
                           <Button type="text" size="small" danger icon={<DeleteOutlined />} />
                         </Tooltip>
-                      </Popconfirm>}
+                      </Popconfirm>
                     </Space>
                   }
                 >
                   <div className="space-y-2 text-sm">
                     <div className="flex items-center gap-2">
-                      <Text type="secondary" className="w-20 shrink-0">绑定 Agent</Text>
+                      <Text type="secondary" className="w-20 shrink-0">接入方式</Text>
+                      <Tag color="cyan">{CHANNEL_TYPE_LABEL[channel.channel_type] ?? channel.channel_type}</Tag>
+                      <Tag color={modeInfo.color}>{modeInfo.label}</Tag>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Text type="secondary" className="w-20 shrink-0">关联智能体</Text>
                       <Text>{agentName(channel.agent_id)}</Text>
                     </div>
                     <div className="flex items-center gap-2">
@@ -484,10 +579,19 @@ export default function ChannelsPage() {
                       <Alert
                         type="error"
                         showIcon
-                        message={<span className="text-xs">{channel.last_error}</span>}
+                        title={<span className="text-xs">{channel.last_error}</span>}
                         className="mt-2"
                       />
                     )}
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                      <Text type="secondary">
+                        {directoryLoading ? '正在核对绑定…' : directoryError ? '绑定状态加载失败'
+                          : myAccounts ? `已绑定 ${myAccounts} 个本人账号` : '尚未绑定本人账号'}
+                      </Text>
+                      <Button type="link" icon={<TeamOutlined />} onClick={() => void openBindings(channel)}>
+                        {myAccounts || channel.tenant_owned || channel.status !== 'enabled' ? '管理绑定' : '绑定我的账号'}
+                      </Button>
+                    </div>
                   </div>
                 </Card>
               );
@@ -501,8 +605,9 @@ export default function ChannelsPage() {
           open={modalOpen}
           onOk={handleSave}
           onCancel={() => setModalOpen(false)}
+          afterClose={() => form.resetFields()}
           confirmLoading={saving}
-          destroyOnHidden
+          forceRender
           width={640}
           okText="保存"
           cancelText="取消"
@@ -516,8 +621,11 @@ export default function ChannelsPage() {
               <Input placeholder="例如：飞书客服机器人" />
             </Form.Item>
 
-            <div className="flex gap-4">
-              <Form.Item name="channel_type" label="渠道类型" className="w-40">
+            {agentsError && <Alert className="mb-4" type="error" showIcon title="智能体加载失败"
+              description={agentsError} action={<Button onClick={() => void loadAgents()}>重新加载</Button>} />}
+            <ResourceScope editing={!!editingChannel} tenantOwned={editingChannel?.tenant_owned} legacy={editingChannel?.visibility === 'legacy'} />
+            <div className="flex flex-col sm:flex-row sm:gap-4">
+              <Form.Item name="channel_type" label="渠道类型" className="sm:w-40">
                 <Select
                   disabled={!!editingChannel}
                   onChange={(v) => {
@@ -542,16 +650,17 @@ export default function ChannelsPage() {
 
               <Form.Item
                 name="agent_id"
-                label="绑定 Agent"
-                rules={[{ required: true, message: '请选择 Agent' }]}
+                label="关联智能体"
+                rules={[{ required: true, message: '请选择智能体' }]}
                 className="flex-1"
-                tooltip="渠道消息将由该 Agent 处理"
+                tooltip="渠道消息将由该智能体处理。共享渠道不会改变智能体的使用权限。"
               >
                 <Select
                   showSearch
                   optionFilterProp="label"
-                  placeholder="选择 Agent"
-                  options={agents.map((a) => ({ value: a.id, label: a.name }))}
+                  loading={agentsLoading}
+                  placeholder={agentsLoading ? '正在加载智能体…' : '选择有管理权的智能体'}
+                  options={agents.filter(a => a.can_edit).map((a) => ({ value: a.id, label: a.name, disabled: !a.is_active }))}
                 />
               </Form.Item>
             </div>
@@ -584,7 +693,7 @@ export default function ChannelsPage() {
                   type="info"
                   showIcon
                   className="mb-4"
-                  message="飞书原生流式回复需要额外权限"
+                  title="飞书原生流式回复需要额外权限"
                   description={
                     <span>
                       请在飞书开放平台开通并发布 <Text code>cardkit:card:write</Text>
@@ -648,7 +757,7 @@ export default function ChannelsPage() {
                 type="info"
                 showIcon
                 className="mb-4"
-                message="企微机器人仅支持 WebSocket 长连接模式"
+                title="企微机器人仅支持 WebSocket 长连接模式"
                 description="智能机器人通过 wss://openws.work.weixin.qq.com 长连接收发消息，无需公网回调地址。启用后需在企微后台将 Bot 状态设为「已上线」。"
               />
             ) : isWecom ? (
@@ -656,7 +765,7 @@ export default function ChannelsPage() {
                 type="info"
                 showIcon
                 className="mb-4"
-                message="企微（企业内部应用）仅支持 Webhook 回调连接模式"
+                title="企微（企业内部应用）仅支持 Webhook 回调连接模式"
                 description="请在企微管理后台配置应用回调 URL 并开启接收消息，启用后按下方回调地址配置。"
               />
             ) : (
@@ -781,22 +890,32 @@ export default function ChannelsPage() {
         <Modal
           title={`用户绑定 — ${bindingsChannel?.name ?? ''}`}
           open={!!bindingsChannel}
-          onCancel={() => setBindingsChannel(null)}
+          forceRender
+          onCancel={() => {
+            ++bindingRequest.current;
+            bindForm.resetFields();
+            setBindingsLoading(false);
+            setBindingsChannel(null);
+          }}
           footer={null}
           width={720}
         >
-          <Alert type="info" showIcon className="mb-4" message="绑定仅对当前渠道生效" description="向该渠道机器人发送 /bind 获取 6 位绑定码，再在下方绑定到当前登录账号。" />
+          <Alert type="info" showIcon className="mb-4" title="绑定仅对当前渠道生效" description="向该渠道机器人发送 /bind 获取 6 位绑定码，再在下方绑定到当前登录账号。" />
           <Form form={bindForm} layout="inline" onFinish={handleBind} className="mb-4">
             <Form.Item name="code" rules={[{ required: true, message: '请输入绑定码' }, { pattern: /^\d{6}$/, message: '绑定码为 6 位数字' }]}>
               <Input placeholder="6 位绑定码" maxLength={6} />
             </Form.Item>
             <Form.Item>
-              <Button type="primary" htmlType="submit" loading={bindingSaving}>绑定我的账号</Button>
+              <Button type="primary" htmlType="submit" loading={bindingSaving} disabled={bindingsChannel?.status !== 'enabled'}>绑定我的账号</Button>
             </Form.Item>
           </Form>
-          <Table
+          {bindingsError ? (
+            <Alert type="error" showIcon title={bindingsError}
+              action={<Button onClick={() => bindingsChannel && void openBindings(bindingsChannel)}>重新加载</Button>} />
+          ) : <Table
             rowKey="id"
             size="small"
+            scroll={{ x: 580 }}
             loading={bindingsLoading}
             dataSource={bindings}
             pagination={false}
@@ -810,30 +929,7 @@ export default function ChannelsPage() {
               {
                 title: '平台用户',
                 dataIndex: 'user_id',
-                render: (userId: string) => {
-                  if (!isAdmin) return <Text>当前账号</Text>;
-                  const user = users.find((u) => u.id === userId);
-                  if (!user) {
-                    return (
-                      <Tooltip title={`未找到平台用户 ${userId}`}>
-                        <Text type="secondary" className="font-mono text-xs">{userId}</Text>
-                      </Tooltip>
-                    );
-                  }
-                  const label = user.display_name || user.username;
-                  return (
-                    <Tooltip title={`查看用户资料 (${userId})`}>
-                      <Button
-                        type="link"
-                        size="small"
-                        className="px-0"
-                        onClick={() => navigate(`/users`)}
-                      >
-                        {label}
-                      </Button>
-                    </Tooltip>
-                  );
-                },
+                render: (userId: string) => userId === getUserId() ? '当前账号' : userId,
               },
               {
                 title: '绑定时间',
@@ -844,13 +940,13 @@ export default function ChannelsPage() {
               {
                 title: '操作',
                 render: (_: unknown, binding: ChannelBinding) => (
-                  <Popconfirm title="解除该渠道的账号绑定？" description="只解除此渠道的关联，其他渠道不受影响。" onConfirm={() => handleUnbind(binding)}>
+                  <Popconfirm title="解除该渠道的账号绑定？" description="关联的定时任务将停止向此账号推送。" okButtonProps={{ loading: unbinding === binding.id }} onConfirm={() => handleUnbind(binding)}>
                     <Button type="link" danger>解绑</Button>
                   </Popconfirm>
                 ),
               },
             ]}
-          />
+          />}
         </Modal>
       </div>
     </div>

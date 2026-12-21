@@ -29,6 +29,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from agent_platform.auth.permissions import visible_filter
 from agent_platform.channels.adapter import ChannelAdapter, ChannelDeliveryError, InboundEvent
 from agent_platform.channels.binding import (
     BindCodeError,
@@ -58,13 +59,20 @@ from agent_platform.core.chat import (
 )
 from agent_platform.core.chat_history import ChatTurnRecorder
 from agent_platform.core.context import prepare_context, prepared_history
-from agent_platform.core.execution_scope import bind_execution_scope, require_execution_user
+from agent_platform.core.execution_scope import (
+    ExecutionAccessError,
+    bind_execution_scope,
+    require_execution_user,
+    resolve_background_tenant,
+)
+from agent_platform.core.session_access import visible_sessions
 from agent_platform.core.task_event_log import log_event
 from agent_platform.core.task_registry import task_finished, task_started, task_tool
 from agent_platform.db import Message
 from agent_platform.db import Session as ChatSession
 from agent_platform.db.connection import current_user_id, get_session_factory, set_db_user
 from agent_platform.db.models import (
+    Agent,
     ChannelBinding,
     ChannelConfig,
     ChannelInboxEvent,
@@ -73,6 +81,7 @@ from agent_platform.db.models import (
 )
 from agent_platform.interface.routes.chat import _compress_image
 from agent_platform.llm import LLMIncompleteResponseError
+from agent_platform.llm.catalog import available_model_filter
 from agent_platform.llm.client import build_user_content
 from agent_platform.storage.client import ObjectStorage
 from agent_platform.storage.workspace import WorkspaceStorage
@@ -502,7 +511,11 @@ class ChannelInboundPipeline:
                 if (str(binding) if binding else None) != event.binding_id:
                     return
             self.channel = fresh_channel
-            ctx = await self._resolve_context(db, event)
+            try:
+                ctx = await self._resolve_context(db, event)
+            except ExecutionAccessError:
+                await self.adapter.send(event, "当前无法对话，请确认租户成员资格和关联智能体的使用权限。")
+                return
             text = event.text.strip()
 
             # 4. Unbound users: only /bind is accepted; everything else gets a
@@ -515,29 +528,30 @@ class ChannelInboundPipeline:
                 return
 
             with bind_execution_scope(ctx.user_id, self.channel.tenant_id, agent_id=self.channel.agent_id):
-                # Set RLS context for the rest of the request.
-                current_user_id.set(str(ctx.user_id))
+                token = current_user_id.set(str(ctx.user_id))
+                try:
+                    # 5. Command interception.
+                    if text == "/bind":
+                        await self._handle_bind(db, event, ctx)
+                        return
+                    if text in ("/new", "/reset", "/clear"):
+                        await self._handle_new(db, event, ctx)
+                        return
+                    if text == "/help":
+                        await self._handle_help(db, event, ctx)
+                        return
+                    if text.startswith("/") and await self._handle_unified_command(db, event, ctx, text):
+                        return
 
-                # 5. Command interception.
-                if text == "/bind":
-                    await self._handle_bind(db, event, ctx)
-                    return
-                if text in ("/new", "/reset", "/clear"):
-                    await self._handle_new(db, event, ctx)
-                    return
-                if text == "/help":
-                    await self._handle_help(db, event, ctx)
-                    return
-                if text.startswith("/") and await self._handle_unified_command(db, event, ctx, text):
-                    return
+                    # 6. File/image message: download + store, wait for next text message.
+                    if event.attachment is not None:
+                        await self._handle_attachment(db, event, ctx)
+                        return
 
-                # 6. File/image message: download + store, wait for next text message.
-                if event.attachment is not None:
-                    await self._handle_attachment(db, event, ctx)
-                    return
-
-                # 7. Drive AgentLoop.
-                await self._drive_agent(db, event, ctx)
+                    # 7. Drive AgentLoop.
+                    await self._drive_agent(db, event, ctx)
+                finally:
+                    current_user_id.reset(token)
 
     # --- Context resolution ---
 
@@ -549,6 +563,16 @@ class ChannelInboundPipeline:
             return _ResolvedContext(user_id=None, session_id=None)
 
         await require_execution_user(db, user_id, self.channel.tenant_id)
+        if self.channel.visibility == "private" and self.channel.created_by != user_id:
+            return _ResolvedContext(user_id=None, session_id=None)
+        # A shared channel can deliver notifications to a member who cannot
+        # use its agent. Authorize before creating sessions or running commands.
+        agent_id = await db.scalar(select(Agent.id).where(
+            Agent.id == self.channel.agent_id, Agent.is_active, Agent.is_suspended.is_(False),
+            visible_filter(Agent, user_id, self.channel.tenant_id),
+        ))
+        if agent_id is None:
+            raise ExecutionAccessError("关联智能体不可用或无权访问")
         await set_db_user(db, user_id)
         # Resolve session mapping.
         result = await db.execute(
@@ -561,9 +585,11 @@ class ChannelInboundPipeline:
         )
         mapping = result.scalar_one_or_none()
         if mapping is not None:
-            owned = await db.scalar(select(ChatSession.id).where(
-                ChatSession.id == mapping.session_id, ChatSession.user_id == user_id,
-            ))
+            owned = await db.scalar(
+                visible_sessions(user_id, self.channel.tenant_id, allow_private=False)
+                .where(ChatSession.id == mapping.session_id)
+                .with_only_columns(ChatSession.id)
+            )
             if owned is None:
                 mapping.is_active = False
                 await db.flush()
@@ -571,7 +597,7 @@ class ChannelInboundPipeline:
         if mapping is None:
             # Create a new session + mapping.
             session = ChatSession(
-                user_id=user_id,
+                tenant_id=self.channel.tenant_id, user_id=user_id,
                 agent_id=self.channel.agent_id,
                 title=f"{event.chat_kind.value} · {event.external_id[:8]}",
                 source=self.channel.channel_type,
@@ -595,9 +621,9 @@ class ChannelInboundPipeline:
     async def _handle_unbound_guide(self, event: InboundEvent) -> None:
         reply = (
             "🔒 你还没有绑定平台账号，暂时无法与我对话。\n\n"
-            "完成绑定后即可使用：\n"
+            "请先绑定用于接收通知的账号。与智能体对话还需具备相应使用权限。\n"
             "1. 在此会话发送 /bind 获取 6 位绑定码\n"
-            "2. 登录 Web 端「渠道管理 → 对应渠道 → 用户绑定」，输入绑定码完成关联\n\n"
+            "2. 登录 Web 端「渠道管理 → 对应渠道 → 管理绑定」，输入绑定码完成关联\n\n"
             f"绑定码有效期为 {BIND_CODE_TTL_MINUTES} 分钟。"
         )
         await self.adapter.send(event, reply)
@@ -623,7 +649,7 @@ class ChannelInboundPipeline:
         reply = (
             f"📋 你的绑定码是：\n\n"
             f"    {code}\n\n"
-            f"请在 {minutes} 分钟内登录 Web 端「渠道管理 → 对应渠道 → 用户绑定」输入该码完成关联。"
+            f"请在 {minutes} 分钟内登录 Web 端「渠道管理 → 对应渠道 → 管理绑定」输入该码完成关联。"
         )
         await self.adapter.send(event, reply)
 
@@ -644,7 +670,7 @@ class ChannelInboundPipeline:
         )
         # Create a new session + mapping.
         session = ChatSession(
-            user_id=ctx.user_id,
+            tenant_id=self.channel.tenant_id, user_id=ctx.user_id,
             agent_id=self.channel.agent_id,
             title=f"新对话 · {event.external_id[:8]}",
             source=self.channel.channel_type,
@@ -671,8 +697,8 @@ class ChannelInboundPipeline:
         from agent_platform.interface.commands.registry import registry
 
         user = await db.get(User, UUID(str(ctx.user_id)))
-        cmds = registry.list_for(user) if user else registry.all()
-        dyn = await dynamic_commands(db, ctx.user_id)
+        cmds = await registry.list_for(db, user, self.channel.tenant_id) if user else []
+        dyn = await dynamic_commands(db, str(ctx.user_id), self.channel.tenant_id)
         known = {c.name for c in cmds}
         cmds = [*cmds, *[d for d in dyn if d.name not in known]]
 
@@ -740,11 +766,6 @@ class ChannelInboundPipeline:
         # session (the /switch handler already validated ownership).
         switch_session_id = (result.data or {}).get("switch_session_id")
         if switch_session_id:
-            from agent_platform.core.execution_scope import (
-                ExecutionAccessError,
-                resolve_background_tenant,
-            )
-
             try:
                 await resolve_background_tenant(
                     db, UUID(str(ctx.user_id)), session_id=UUID(switch_session_id),
@@ -787,7 +808,7 @@ class ChannelInboundPipeline:
             await self.adapter.send(event, "⚠️ 文件下载失败，请稍后重试。")
             return
 
-        workspace_id, _slug = await resolve_workspace(db, session, ctx.user_id)
+        workspace_id, _slug = await resolve_workspace(db, session, ctx.user_id, tenant_id=self.channel.tenant_id)
 
         file_id = uuid4().hex[:8]
         filename = event.attachment.filename.replace("/", "_").replace("\\", "_")
@@ -802,8 +823,9 @@ class ChannelInboundPipeline:
         workspace_path = f"uploads/{file_id}_{filename}"
         await asyncio.to_thread(WorkspaceStorage(ObjectStorage()).put_file, str(workspace_id), workspace_path, data)
         try:
+            from agent_platform.workspaces.identity import sandbox_owner
             await self.tool_executor.sandbox_mgr.inject_uploaded_file(
-                str(ctx.user_id), str(workspace_id), _slug, workspace_path, data,
+                sandbox_owner(ctx.user_id, self.channel.tenant_id), str(workspace_id), _slug, workspace_path, data,
             )
         except Exception as error:
             logger.warning("channel_attachment_inject_failed", error=str(error))
@@ -852,7 +874,7 @@ class ChannelInboundPipeline:
             result = await db.execute(
                 select(LLMModel)
                 .options(selectinload(LLMModel.provider))
-                .where(LLMModel.is_default, LLMModel.is_active, LLMModel.tenant_id == tenant_id)
+                .where(LLMModel.is_default, available_model_filter(tenant_id))
                 .limit(1)
             )
             model = result.scalar_one_or_none()
@@ -944,7 +966,7 @@ class ChannelInboundPipeline:
         session = await db.get(ChatSession, ctx.session_id)
         workspace_id = workspace_slug = None
         if session is not None:
-            workspace_id, workspace_slug = await resolve_workspace(db, session, ctx.user_id)
+            workspace_id, workspace_slug = await resolve_workspace(db, session, ctx.user_id, tenant_id=self.channel.tenant_id)
 
         agent_loop = await build_agent_loop(
             self.tool_executor, system_prompt, db, user_id=ctx.user_id,

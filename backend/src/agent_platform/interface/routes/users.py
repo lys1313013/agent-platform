@@ -6,16 +6,23 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from agent_platform.auth.dependencies import SuperAdminUser
-from agent_platform.auth.password import NewPassword, async_hash_password, replace_password
+from agent_platform.auth.memberships import protect_last_admin, release_connections, suspend_owned
+from agent_platform.auth.password import (
+    NewPassword,
+    async_hash_password,
+    replace_password,
+    revoke_login_sessions,
+)
+from agent_platform.auth.permissions import audit, platform_role
 from agent_platform.db.connection import get_db
-from agent_platform.db.models import Tenant, TenantMembership, User, UserConfig, UserProfile
+from agent_platform.db.models import Hook, Tenant, TenantMembership, User, UserConfig, UserProfile
 
 router = APIRouter(prefix="/api/admin/users", tags=["admin-users"])
 
@@ -37,7 +44,7 @@ class UserAdminCreate(BaseModel):
     email: EmailStr
     password: NewPassword
     display_name: str | None = Field(default=None, max_length=128)
-    role: str = Field(default="user", pattern="^(user|admin|superadmin)$")
+    role: str = Field(default="user", pattern="^(user|superadmin)$")
     tenant_ids: list[UUID] = Field(..., min_length=1)
     active_tenant_id: UUID | None = None
 
@@ -47,7 +54,7 @@ class UserAdminUpdate(BaseModel):
     email: EmailStr | None = None
     display_name: str | None = Field(default=None, max_length=128)
     password: NewPassword | None = None
-    role: str | None = Field(default=None, pattern="^(user|admin|superadmin)$")
+    role: str | None = Field(default=None, pattern="^(user|superadmin)$")
     is_active: bool | None = None
 
 
@@ -57,7 +64,7 @@ def _user_to_dict(user: User, display_name: str | None) -> dict:
         "username": user.username,
         "email": user.email,
         "display_name": display_name,
-        "role": user.role,
+        "role": platform_role(user),
         "is_active": user.is_active,
         "active_tenant_id": user.tenant_id,
         "tenant_ids": [membership.tenant_id for membership in user.memberships],
@@ -134,9 +141,18 @@ async def create_user(
 async def update_user(
     user_id: UUID,
     req: UserAdminUpdate,
+    request: Request,
     superadmin: SuperAdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
+    if req.is_active is False or req.role is not None:
+        # Acquire in a stable order before locking a target. A concurrent demotion
+        # must not leave two superadmins able to remove each other.
+        active_platform_admins = set(await db.scalars(select(User.id).where(
+            User.role == "superadmin", User.is_active,
+        ).order_by(User.id).with_for_update()))
+        if superadmin.id not in active_platform_admins:
+            raise HTTPException(403, "平台管理权限已变更")
     result = await db.execute(
         select(User).options(selectinload(User.memberships)).where(User.id == user_id)
         .with_for_update().execution_options(populate_existing=True)
@@ -160,9 +176,23 @@ async def update_user(
         user.email = str(req.email)
     if req.password is not None:
         await replace_password(db, user, req.password)
+    actions = []
+    if req.is_active is False and user.is_active:
+        if req.password is None:
+            await revoke_login_sessions(db, user)
+        for membership in sorted(user.memberships, key=lambda m: m.tenant_id):
+            if membership.role == "admin":
+                await protect_last_admin(db, membership.tenant_id, user.id)
+            actions.extend(await suspend_owned(db, membership.tenant_id, user.id))
+    if req.is_active is False or (req.role is not None and req.role != "superadmin"):
+        await db.execute(update(Hook).where(
+            Hook.created_by == user.id, Hook.scope == "global",
+        ).values(is_enabled=False))
     if req.role is not None:
+        audit(db, superadmin.id, None, "platform.role", user.id, before=user.role, after=req.role)
         user.role = req.role
     if req.is_active is not None:
+        audit(db, superadmin.id, None, "platform.active", user.id, active=req.is_active)
         user.is_active = req.is_active
     profile = await db.scalar(
         select(UserProfile).where(
@@ -176,4 +206,8 @@ async def update_user(
     if "display_name" in req.model_fields_set:
         profile.display_name = req.display_name
     await db.flush()
-    return _user_to_dict(user, profile.display_name)
+    response = _user_to_dict(user, profile.display_name)
+    if actions:
+        await db.commit()
+        await release_connections(request.app.state, actions)
+    return response

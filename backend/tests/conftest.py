@@ -96,6 +96,19 @@ async def engine(request):
     await engine.dispose()
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def close_application_pool_between_tests():
+    """App-level helpers may open their own pooled engine in a function-scoped event loop."""
+    from agent_platform.db import connection
+
+    try:
+        yield
+    finally:
+        # Never let asyncpg connections outlive the event loop which created them.
+        if connection._engine is not None:
+            await connection.close_db()
+
+
 @pytest_asyncio.fixture
 async def db_session(engine) -> AsyncGenerator[AsyncSession]:
     """Create a database session for each test, with all tables truncated first."""
@@ -167,3 +180,15 @@ async def inbox_pipeline(engine, db_session, monkeypatch):
         yield pipeline
     finally:
         await pipeline.shutdown()
+
+
+@pytest.fixture
+def memory_tenant_scope():
+    """Pin a test tenant for storage calls made outside HTTP or a running agent."""
+    from uuid import uuid4
+
+    from agent_platform.core.execution_scope import bind_execution_scope
+
+    tenant_id = uuid4()
+    with bind_execution_scope(uuid4(), tenant_id):
+        yield tenant_id

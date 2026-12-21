@@ -284,7 +284,15 @@ async def test_cron_persists_report_and_delivery_separately(cron_data, db_sessio
     )
 
     d = cron_data
+    from agent_platform.db.models import ChannelBinding, ChannelConfig
+
     d.job.channel_id = uuid4()
+    db_session.add_all([
+        ChannelConfig(id=d.job.channel_id, tenant_id=d.tenant.id, agent_id=d.agent.id,
+                      name="Cron", app_id="test", mode="webhook", status="enabled",
+                      channel_key=str(d.job.channel_id), app_secret_encrypted="test", created_by=d.user.id),
+        ChannelBinding(channel_id=d.job.channel_id, tenant_id=d.tenant.id, external_id="owner", user_id=d.user.id),
+    ])
     await db_session.commit()
     seen = []
 

@@ -20,6 +20,7 @@ from agent_platform.interface.headers import attachment_disposition
 from agent_platform.sandbox.models import Sandbox
 from agent_platform.storage.client import ObjectStorage
 from agent_platform.storage.workspace import WorkspaceStorage
+from agent_platform.workspaces.identity import sandbox_owner
 from agent_platform.workspaces.service import WorkspaceService
 
 logger = structlog.get_logger()
@@ -45,10 +46,10 @@ def _get_workspace_storage() -> WorkspaceStorage | None:
 
 async def _get_live_sandbox(request: Request, user_id: UUID, workspace) -> Sandbox | None:
     mgr = getattr(request.app.state, "sandbox_mgr", None)
-    if mgr is None:
+    if mgr is None or workspace.tenant_id is None:
         return None
     try:
-        return await mgr.reconcile_uploaded_workspace(str(user_id), str(workspace.id), workspace.slug)
+        return await mgr.reconcile_uploaded_workspace(sandbox_owner(user_id, workspace.tenant_id), str(workspace.id), workspace.slug)
     except Exception as exc:
         logger.warning("live_workspace_refresh_failed", error=str(exc))
         return None
@@ -68,6 +69,7 @@ class WorkspaceUpdate(BaseModel):
 
 
 class WorkspaceOut(BaseModel):
+    tenant_id: UUID | None = None
     id: UUID
     name: str
     slug: str
@@ -121,7 +123,7 @@ async def create_workspace(
     """Create a new workspace."""
     workspace = await WorkspaceService.create_workspace(
         db=db,
-        user_id=user.id,
+        user_id=user.id, tenant_id=user.tenant_id,
         name=req.name,
         description=req.description,
     )
@@ -134,13 +136,14 @@ async def list_workspaces(
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    include_archive: bool = False,
 ) -> list[WorkspaceOut]:
     """List all workspaces for the current user."""
     workspaces = await WorkspaceService.list_workspaces(
         db=db,
-        user_id=user.id,
+        user_id=user.id, tenant_id=user.tenant_id,
         limit=limit,
-        offset=offset,
+        offset=offset, include_archive=include_archive,
     )
     return [WorkspaceOut.model_validate(w) for w in workspaces]
 
@@ -152,7 +155,7 @@ async def get_workspace(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> WorkspaceOut:
     """Get workspace details."""
-    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id, include_archive=True)
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
     return WorkspaceOut.model_validate(workspace)
@@ -169,7 +172,7 @@ async def update_workspace(
     workspace = await WorkspaceService.update_workspace(
         db=db,
         workspace_id=workspace_id,
-        user_id=user.id,
+        user_id=user.id, tenant_id=user.tenant_id,
         name=req.name,
         description=req.description,
     )
@@ -189,7 +192,7 @@ async def delete_workspace(
     # Authorize ownership and reject the default workspace before touching
     # object storage: a database rollback cannot restore deleted objects.
     try:
-        deleted = await WorkspaceService.delete_workspace(db, workspace_id, user.id)
+        deleted = await WorkspaceService.delete_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not deleted:
@@ -202,7 +205,7 @@ async def delete_workspace(
     if mgr is None:
         await asyncio.to_thread(ws_storage.delete_workspace, str(workspace_id))
     else:
-        await mgr.delete_workspace_data(str(user.id), str(workspace_id), ws_storage)
+        await mgr.delete_workspace_data(sandbox_owner(user.id, user.tenant_id), str(workspace_id), ws_storage)
 
 
 # ---- File browsing ----
@@ -222,7 +225,7 @@ async def list_files(
     Prefers reading live from the running sandbox container (freshest view);
     falls back to MinIO when no sandbox is active or the live read fails.
     """
-    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id, include_archive=True)
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
@@ -261,7 +264,7 @@ async def presign_upload(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> PresignedUrlOut:
     """Generate a presigned URL for direct file upload to MinIO."""
-    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id)
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
@@ -286,7 +289,7 @@ async def presign_download(
     path: str = Query(..., description="File path to download"),
 ) -> PresignedUrlOut:
     """Generate a presigned URL for direct file download from MinIO."""
-    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id, include_archive=True)
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
@@ -318,7 +321,7 @@ async def upload_file_content(
     path: str = Query(..., description="Target file path in workspace"),
 ) -> UploadedFileOut:
     """Upload a file directly through the server (fallback for small files)."""
-    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id)
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
@@ -339,7 +342,7 @@ async def upload_file_content(
     mgr = getattr(request.app.state, "sandbox_mgr", None)
     if mgr is not None:
         try:
-            await mgr.reconcile_uploaded_workspace(str(user.id), str(workspace_id), workspace.slug)
+            await mgr.reconcile_uploaded_workspace(sandbox_owner(user.id, user.tenant_id), str(workspace_id), workspace.slug)
         except Exception as exc:
             logger.warning("workspace_upload_refresh_pending", workspace_id=str(workspace_id), error=str(exc))
             result.sandbox_sync_status = "pending"
@@ -356,7 +359,7 @@ async def download_file_content(
     path: str = Query(..., description="File path to download"),
 ) -> Response:
     """Download a file directly through the server (fallback)."""
-    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id, include_archive=True)
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
@@ -399,7 +402,7 @@ async def delete_file(
     path: str = Query(..., description="File path to delete"),
 ) -> None:
     """Delete a file from the workspace (MinIO and live sandbox if running)."""
-    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id)
+    workspace = await WorkspaceService.get_workspace(db, workspace_id, user.id, tenant_id=user.tenant_id)
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
@@ -412,7 +415,7 @@ async def delete_file(
             deleted = await asyncio.to_thread(ws_storage.delete_file, str(workspace_id), path)
         else:
             deleted = await mgr.delete_workspace_path(
-                str(user.id), str(workspace_id), workspace.slug, path, ws_storage,
+                sandbox_owner(user.id, user.tenant_id), str(workspace_id), workspace.slug, path, ws_storage,
             )
     except S3Error as exc:
         if exc.code == "PreconditionFailed":

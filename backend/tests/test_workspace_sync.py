@@ -272,7 +272,7 @@ async def test_proxy_upload_reports_persistence_and_live_refresh(monkeypatch, tm
 
     work = Workspace(tmp_path)
     wid = uuid4()
-    user = SimpleNamespace(id=uuid4())
+    user = SimpleNamespace(id=uuid4(), tenant_id=uuid4())
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[get_current_user] = lambda: user
@@ -302,7 +302,7 @@ async def test_proxy_upload_reports_persistence_and_live_refresh(monkeypatch, tm
     assert response.json() == expected
     assert work.store.get_file(str(wid), "report") == b"new"
     if state != "no_manager":
-        refresh.assert_awaited_once_with(str(user.id), str(wid), "project")
+        refresh.assert_awaited_once_with(routes.sandbox_owner(user.id, user.tenant_id), str(wid), "project")
 
 
 async def test_large_binary_transfers_use_separate_read_and_write_budgets(tmp_path):

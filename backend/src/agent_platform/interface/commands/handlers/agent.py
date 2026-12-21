@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from agent_platform.core.confirmation import confirmation_manager
 from agent_platform.db.models import Agent, LLMModel, Workspace
+from agent_platform.llm.catalog import available_model_filter
 
 from ..models import CommandArg, CommandContext, CommandResult
 from ..registry import command
@@ -127,7 +128,7 @@ async def cmd_ws(ctx: CommandContext) -> CommandResult:
 async def _ws_list(ctx: CommandContext) -> CommandResult:
     result = await ctx.db.execute(
         select(Workspace)
-        .where(Workspace.user_id == UUID(ctx.user_id))
+        .where(Workspace.user_id == UUID(ctx.user_id), Workspace.tenant_id == ctx.tenant_id)
         .order_by(Workspace.is_default.desc(), Workspace.created_at)
     )
     workspaces = list(result.scalars().all())
@@ -149,7 +150,7 @@ async def _ws_use(ctx: CommandContext) -> CommandResult:
         return CommandResult(content="缺少工作区 slug。\n`/ws list` 查看，`/ws use <slug>` 切换。")
     ws = await ctx.db.scalar(
         select(Workspace).where(
-            Workspace.user_id == UUID(ctx.user_id), Workspace.slug == slug
+            Workspace.user_id == UUID(ctx.user_id), Workspace.tenant_id == ctx.tenant_id, Workspace.slug == slug
         )
     )
     if ws is None:
@@ -179,7 +180,7 @@ async def cmd_model(ctx: CommandContext) -> CommandResult:
         if ctx.session is None:
             return CommandResult(content="当前没有会话，请先开始对话。")
         model = await ctx.db.scalar(
-            select(LLMModel).where(LLMModel.is_active, LLMModel.name == name, LLMModel.tenant_id == ctx.tenant_id)
+            select(LLMModel).where(LLMModel.name == name, available_model_filter(ctx.tenant_id))
         )
         if model is None:
             return CommandResult(content=f"模型 `{name}` 不存在或未启用。\n输入 /model 查看可用模型。")
@@ -193,7 +194,7 @@ async def cmd_model(ctx: CommandContext) -> CommandResult:
     result = await ctx.db.execute(
         select(LLMModel)
         .options(selectinload(LLMModel.provider))
-        .where(LLMModel.is_active, LLMModel.tenant_id == ctx.tenant_id)
+        .where(available_model_filter(ctx.tenant_id))
         .order_by(LLMModel.is_default.desc(), LLMModel.name)
     )
     models = list(result.scalars().all())

@@ -30,7 +30,7 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.auth.dependencies import CurrentUser, ExecutionUser, authenticate_access_token
+from agent_platform.auth.dependencies import ExecutionUser, authenticate_access_token
 from agent_platform.browser.context import BrowserHandoff, is_private_browser_tool
 from agent_platform.core import chat_runs
 from agent_platform.core.agent import AgentStep, DelegationContext
@@ -421,7 +421,7 @@ def _detect_mime_type(data: bytes, filename: str) -> str:
 @router.post("/files", response_model=FileAttachmentOut, status_code=201)
 async def upload_workspace_file(
     request: Request,
-    user: CurrentUser,
+    user: ExecutionUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     file: UploadFile = File(...),
     session_id: UUID = Form(...),
@@ -446,8 +446,12 @@ async def upload_workspace_file(
         await require_idle(db, room)
         if room.is_archived:
             raise HTTPException(409, "请先恢复已归档的聊天室")
+        execution_tenant = room.tenant_id
+    else:
+        from agent_platform.core.session_access import authorize_session
+        execution_tenant = await authorize_session(db, session, user.id)
 
-    workspace_id, workspace_slug = await _resolve_workspace(db, session, user.id)
+    workspace_id, workspace_slug = await _resolve_workspace(db, session, user.id, tenant_id=execution_tenant)
 
     # Read file data
     data = await file.read()
@@ -485,8 +489,9 @@ async def upload_workspace_file(
     try:
         tool_executor = request.app.state.tool_executor
         sandbox_mgr = tool_executor.sandbox_mgr
+        from agent_platform.workspaces.identity import sandbox_owner
         if await sandbox_mgr.inject_uploaded_file(
-            str(user.id), str(workspace_id), workspace_slug, workspace_path, data,
+            sandbox_owner(user.id, execution_tenant), str(workspace_id), workspace_slug, workspace_path, data,
         ):
             logger.info(
                 "workspace_file_injected_to_sandbox",
@@ -554,9 +559,11 @@ async def chat(
         if not session:
             raise HTTPException(status_code=404, detail="Session not found")
 
+    if session and session.tenant_id:
+        execution_tenant = session.tenant_id
     if not session:
         # Auto-create session
-        session = Session(user_id=user.id, agent_id=req.agent_id, title=req.message[:100])
+        session = Session(tenant_id=execution_tenant, user_id=user.id, agent_id=req.agent_id, title=req.message[:100])
         db.add(session)
         await db.flush()
 
@@ -571,17 +578,18 @@ async def chat(
 
     # Build system prompt with memories (using agent config)
     # 非流式路径 event_queue=None，无前端执行通道，黑名单 ui_*（docs/22 §2.2）
-    await refresh_mcp_tools_for_agent(tool_executor, agent)
-    tools_list, tools_schema = _filter_tools_by_agent(
-        tool_executor, agent, extra_blacklist=set(FRONTEND_TOOL_NAMES)
-    )
+    with bind_execution_scope(user.id, execution_tenant, agent_id=session.agent_id):
+        await refresh_mcp_tools_for_agent(tool_executor, agent)
+        tools_list, tools_schema = _filter_tools_by_agent(
+            tool_executor, agent, extra_blacklist=set(FRONTEND_TOOL_NAMES)
+        )
     system_prompt = await execution.build_prompt(
         db, req.message, tools_list, agent=agent,
         workspace_files=_file_refs_to_dicts(req.file_attachments),
     )
 
     # Build agent loop (using agent's model)
-    workspace_id, workspace_slug = await _resolve_workspace(db, session, user.id)
+    workspace_id, workspace_slug = await _resolve_workspace(db, session, user.id, tenant_id=execution_tenant)
     delegation = None
     if agent:
         delegation = DelegationContext(
@@ -659,7 +667,7 @@ async def chat(
         )
     )
     if not prior_msg_count and (agent.enable_auto_title if agent else True):
-        title_task = asyncio.create_task(generate_session_title(req.message, execution_tenant))
+        title_task = asyncio.create_task(generate_session_title(req.message, execution_tenant, user.id))
 
     # Shared event collection and persistence; REST only owns retry/response handling.
     turn = ChatTurnRecorder(session.id, user.id)
@@ -761,19 +769,20 @@ async def _handle_command_stream(
         if not session:
             raise HTTPException(status_code=404, detail="Session not found")
     if session is None:
-        session = Session(user_id=user.id, agent_id=req.agent_id, title="新对话")
+        try:
+            command_tenant = (
+                await require_agent_tenant(db, user.id, req.agent_id) if req.agent_id else user.tenant_id
+            )
+            await require_execution_user(db, user.id, command_tenant)
+        except ExecutionAccessError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
+        session = Session(tenant_id=command_tenant, user_id=user.id, agent_id=req.agent_id, title="新对话")
         db.add(session)
         await db.flush()
+    else:
+        from agent_platform.core.session_access import authorize_session
+        command_tenant = await authorize_session(db, session, user.id)
     session_id = session.id
-
-    try:
-        command_tenant = (
-            await require_agent_tenant(db, user.id, session.agent_id)
-            if session.agent_id else user.tenant_id
-        )
-        await require_execution_user(db, user.id, command_tenant)
-    except ExecutionAccessError as error:
-        raise HTTPException(status_code=403, detail=str(error)) from error
 
     # Persist the user's command message (same shape as a normal chat message).
     _attachments_data = _validated_chat_attachments(req, user)
@@ -900,8 +909,10 @@ async def chat_stream(
         if not session:
             raise HTTPException(status_code=404, detail="Session not found")
 
+    if session and session.tenant_id:
+        execution_tenant = session.tenant_id
     if not session:
-        session = Session(user_id=user.id, agent_id=req.agent_id, title=req.message[:100])
+        session = Session(tenant_id=execution_tenant, user_id=user.id, agent_id=req.agent_id, title=req.message[:100])
         db.add(session)
         await db.flush()
         await db.commit()
@@ -962,7 +973,7 @@ async def chat_stream(
 
     title_task: asyncio.Task[str] | None = None
     if first_turn and not private_browser and (agent.enable_auto_title if agent else True):
-        title_task = asyncio.create_task(generate_session_title(req.message, execution_tenant))
+        title_task = asyncio.create_task(generate_session_title(req.message, execution_tenant, user.id))
 
     # Producer owns execution. The HTTP response is only an independent reader.
     chat_runs.start(run, stream_run_events(
@@ -1051,8 +1062,9 @@ def stream_run_events(
                     # 宠物闲聊：白名单工具（记忆类 + pet_action），人设合成，禁用高成本工具
                     # 例外：ui_* 前端工具保留——宠物操作页面是核心场景，且无沙箱成本
                     ensure_pet_tools_registered(tool_executor)
-                    await refresh_mcp_tools_for_agent(tool_executor, agent)
-                    tools_list, tools_schema = _filter_tools_by_agent(tool_executor, agent, **allowed_browser_tools)
+                    with bind_execution_scope(user.id, execution_tenant, agent_id=session.agent_id):
+                        await refresh_mcp_tools_for_agent(tool_executor, agent)
+                        tools_list, tools_schema = _filter_tools_by_agent(tool_executor, agent, **allowed_browser_tools)
                     tools_list = [
                         t for t in tools_list
                         if is_private_browser_tool(t.name) or t.name in PET_CHAT_WHITELIST
@@ -1067,8 +1079,9 @@ def stream_run_events(
                     pet_ctx_pet, pet_ctx_pkg, pet_ctx_vocab = pet_ctx
                     system_prompt = build_chat_persona(agent, pet_ctx_pet, pet_ctx_pkg, pet_ctx_vocab)
                 else:
-                    await refresh_mcp_tools_for_agent(tool_executor, agent)
-                    tools_list, tools_schema = _filter_tools_by_agent(tool_executor, agent, **allowed_browser_tools)
+                    with bind_execution_scope(user.id, execution_tenant, agent_id=session.agent_id):
+                        await refresh_mcp_tools_for_agent(tool_executor, agent)
+                        tools_list, tools_schema = _filter_tools_by_agent(tool_executor, agent, **allowed_browser_tools)
                     system_prompt = await execution.build_prompt(
                         gen_db, req.message, tools_list, agent=agent,
                         workspace_files=_file_refs_to_dicts(req.file_attachments),
@@ -1129,7 +1142,7 @@ def stream_run_events(
                     )
 
                 # Resolve workspace first (needed by delegation context)
-                workspace_id, workspace_slug = await _resolve_workspace(gen_db, session, user.id)
+                workspace_id, workspace_slug = await _resolve_workspace(gen_db, session, user.id, tenant_id=execution_tenant)
                 # Commit workspace_id so it's persisted
                 await gen_db.commit()
 
@@ -1599,8 +1612,8 @@ async def chat_websocket(
             return
         # Load agent
         agent = await load_execution_agent(db, session.agent_id, websocket_user)
-        execution_tenant = agent.tenant_id if agent else websocket_user.tenant_id
-        await require_execution_user(db, user_id, execution_tenant)
+        from agent_platform.core.session_access import authorize_session
+        execution_tenant = await authorize_session(db, session, user_id)
         if session.agent_id and not agent:
             await websocket.send_json({"type": "error", "message": "Agent not found"})
             await websocket.close(code=4004)
@@ -1637,10 +1650,11 @@ async def chat_websocket(
                 logger.info(f"加载了 {len(history)} 条历史消息")
 
                 # Build system prompt with memories (per-message for freshness)
-                await refresh_mcp_tools_for_agent(tool_executor, agent)
-                tools_list, tools_schema = _filter_tools_by_agent(
-                    tool_executor, agent, extra_blacklist=set(FRONTEND_TOOL_NAMES)
-                )
+                with bind_execution_scope(user_id, execution_tenant, agent_id=session.agent_id):
+                    await refresh_mcp_tools_for_agent(tool_executor, agent)
+                    tools_list, tools_schema = _filter_tools_by_agent(
+                        tool_executor, agent, extra_blacklist=set(FRONTEND_TOOL_NAMES)
+                    )
                 system_prompt = await execution.build_prompt(
                     db, user_message, tools_list, agent=agent,
                     workspace_files=None,  # WebSocket doesn't support file attachments
@@ -1658,7 +1672,7 @@ async def chat_websocket(
                 logger.info("用户消息已保存")
 
                 # Build agent loop
-                workspace_id, workspace_slug = await _resolve_workspace(db, session, user_id)
+                workspace_id, workspace_slug = await _resolve_workspace(db, session, user_id, tenant_id=execution_tenant)
                 delegation = None
                 if agent:
                     delegation = DelegationContext(

@@ -116,7 +116,7 @@ async def create_room(db: AsyncSession, user: User, req: RoomCreate) -> ChatRoom
         if not agent:
             raise HTTPException(404, "所选智能体不存在或无权使用")
         agents.append(agent)
-    workspace = await WorkspaceService.get_or_create_default(db=db, user_id=user.id)
+    workspace = await WorkspaceService.get_or_create_default(db=db, user_id=user.id, tenant_id=user.tenant_id)
     room_id = uuid4()
     roster = [ChatRoomMember(
         id=uuid4(), room_id=room_id, agent_id=a.id, name=a.name, icon=a.icon,
@@ -129,7 +129,7 @@ async def create_room(db: AsyncSession, user: User, req: RoomCreate) -> ChatRoom
         revision=0, message_sequence=0, summary_sequence=0, is_pinned=False, is_archived=False,
     )
     db.add_all([room, *roster, Session(
-        id=room_id, user_id=user.id, source="room", workspace_id=workspace.id, title=req.title,
+        id=room_id, tenant_id=room.tenant_id, user_id=user.id, source="room", workspace_id=workspace.id, title=req.title,
     )])
     add_message(db, room, role="system", content="创建聊天室，加入成员：" + "、".join(a.name for a in agents))
     await db.flush()

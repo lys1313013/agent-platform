@@ -17,6 +17,7 @@ from agent_platform.auth.password import (
     async_verify_password,
     replace_password,
 )
+from agent_platform.auth.permissions import profile_permissions
 from agent_platform.db import (
     PortraitVersion,
     Tenant,
@@ -34,6 +35,9 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 
 class ProfileOut(BaseModel):
+    platform_role: str
+    tenant_role: str | None
+    permissions: list[str]
     username: str
     email: str
     display_name: str | None = None
@@ -50,6 +54,7 @@ class ProfileUpdate(BaseModel):
 
 
 class TenantOptionOut(BaseModel):
+    tenant_role: str
     id: UUID
     name: str
     slug: str
@@ -148,18 +153,19 @@ async def get_profile(
     # Keep account and tenant-selection UI usable after membership revocation.
     # Only authorized memberships can supply tenant-specific profile fields.
     profile = (await db.execute(
-        select(Tenant.name, UserProfile.display_name)
+        select(Tenant.name, UserProfile.display_name, TenantMembership.role)
         .join(TenantMembership, TenantMembership.tenant_id == Tenant.id)
         .outerjoin(UserProfile, (UserProfile.tenant_id == Tenant.id) & (UserProfile.user_id == user.id))
         .where(Tenant.id == user.tenant_id, Tenant.is_active, TenantMembership.user_id == user.id)
     )).one_or_none()
-    tenant_name, display_name = profile if profile is not None else ("", None)
+    tenant_name, display_name, role = profile if profile is not None else ("", None, None)
     return {
         "username": user.username,
         "email": user.email,
         "display_name": display_name,
         "tenant_id": user.tenant_id,
         "tenant_name": tenant_name,
+        **profile_permissions(user, role),
     }
 
 
@@ -190,13 +196,7 @@ async def update_profile(
         user.email = req.email
 
     await db.flush()
-    return {
-        "username": user.username,
-        "email": user.email,
-        "display_name": profile.display_name,
-        "tenant_id": user.tenant_id,
-        "tenant_name": user.tenant.name,
-    }
+    return await get_profile(user, db)
 
 
 @router.get("/tenants", response_model=list[TenantOptionOut])
@@ -205,7 +205,7 @@ async def list_my_tenants(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[dict]:
     result = await db.execute(
-        select(Tenant)
+        select(Tenant, TenantMembership.role)
         .join(TenantMembership, TenantMembership.tenant_id == Tenant.id)
         .where(TenantMembership.user_id == user.id)
         .order_by(Tenant.name)
@@ -217,8 +217,9 @@ async def list_my_tenants(
             "slug": tenant.slug,
             "is_active": tenant.is_active,
             "is_current": tenant.id == user.tenant_id,
+            "tenant_role": role,
         }
-        for tenant in result.scalars().all()
+        for tenant, role in result.all()
     ]
 
 
@@ -244,14 +245,9 @@ async def switch_active_tenant(
         raise HTTPException(status_code=404, detail="租户不存在、已停用或用户不属于该租户")
     user.tenant_id = tenant.id
     await db.flush()
-    profile = await _get_or_create_profile(db, user.id, tenant.id)
-    return {
-        "username": user.username,
-        "email": user.email,
-        "display_name": profile.display_name,
-        "tenant_id": tenant.id,
-        "tenant_name": tenant.name,
-    }
+    await _get_or_create_profile(db, user.id, tenant.id)
+    await db.flush()
+    return await get_profile(user, db)
 
 
 # ---- Personal Portrait ----

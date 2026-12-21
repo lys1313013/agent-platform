@@ -71,6 +71,7 @@ export default function SkillsPage() {
   const role = useAuthStore(s => s.role);
   const [activeCategory, setActiveCategory] = useState('全部');
   const [searchQuery, setSearchQuery] = useState('');
+  const [sharingId, setSharingId] = useState<string | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -105,7 +106,7 @@ export default function SkillsPage() {
           id: r.id, name: r.name, description: r.description, content: null,
           tags: r.tags, category: r.category, trigger_condition: null,
           use_count: r.use_count, success_count: r.success_count,
-          is_public: r.is_public ?? false, is_active: true, version: r.version,
+          can_edit: r.can_edit, is_public: r.is_public ?? false, is_active: true, version: r.version,
           provenance: r.provenance, verification: r.verification,
           files: r.files || [], last_used_at: null, created_at: '', updated_at: '',
         })));
@@ -123,6 +124,19 @@ export default function SkillsPage() {
   }, [activeCategory, searchQuery]);
 
   useEffect(() => { fetchSkills(); }, [fetchSkills]);
+
+  const toggleSharing = async (skill: Skill) => {
+    if (sharingId || !skill.can_edit) return;
+    setSharingId(skill.id);
+    try {
+      await skillsApi.update(skill.id, { expected_version: skill.version, is_public: !skill.is_public });
+      await fetchSkills();
+    } catch (error) {
+      message.error(errorMessage(error, '更新共享范围失败'));
+    } finally {
+      setSharingId(null);
+    }
+  };
 
   const openCreate = () => { setEditorSkill(null); setEditorMode('create'); setEditorOpen(true); };
 
@@ -144,7 +158,19 @@ export default function SkillsPage() {
     catch { message.error('删除失败'); }
   };
 
-  const handleDownload = async (skill: Skill) => {
+  const [archived, setArchived] = useState<Awaited<ReturnType<typeof skillsApi.archive>>>([]);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    skillsApi.archive().then(items => { if (active) setArchived(items); })
+      .catch(() => { if (active) message.error('读取历史技能失败'); });
+    return () => { active = false; };
+  }, []);
+
+  const handleDownload = async (skill: Pick<Skill, 'id' | 'name' | 'version'>) => {
+    if (downloading) return;
+    setDownloading(skill.id);
     try {
       const blob = await skillsApi.download(skill.id);
       const url = URL.createObjectURL(blob);
@@ -154,6 +180,7 @@ export default function SkillsPage() {
       a.click();
       URL.revokeObjectURL(url);
     } catch { message.error('下载失败'); }
+    finally { setDownloading(null); }
   };
 
   const openVersions = async (skill: Skill) => {
@@ -261,7 +288,7 @@ export default function SkillsPage() {
     <div className="flex-1 overflow-y-auto">
       <div className="w-full max-w-[1400px] mx-auto px-6 py-8">
         {/* Header */}
-        <div className="mb-8 flex items-start justify-between">
+        <div className="mb-8 flex flex-wrap gap-3 items-start justify-between">
           <div>
             <h1 className="text-2xl font-bold flex items-center gap-2.5">
               <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-primary/10 text-primary">
@@ -271,7 +298,8 @@ export default function SkillsPage() {
             </h1>
             <Text type="secondary" className="mt-1 block">查看和管理 Agent 从完成任务中学到的技能</Text>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {archived.length > 0 && <Button icon={<HistoryOutlined />} onClick={() => setArchiveOpen(true)}>历史技能</Button>}
             <Tooltip title="从 skills.sh 技能市场同步">
               <Button icon={<CloudSyncOutlined />} onClick={openShSync}>同步</Button>
             </Tooltip>
@@ -283,6 +311,20 @@ export default function SkillsPage() {
             </Button>
           </div>
         </div>
+
+        <Drawer title="历史技能" open={archiveOpen} onClose={() => setArchiveOpen(false)}>
+          <p className="mb-4 text-sm text-muted-foreground">这些技能没有记录租户，仅本人可下载。确认归属后，可以将技能包导入对应租户。</p>
+          {archived.map(skill => (
+            <div key={skill.id} className="flex items-center justify-between gap-2 border-b border-border py-3">
+              <div className="min-w-0">
+                <div className="truncate font-medium">{skill.name}</div>
+                <Text type="secondary">v{skill.version} · {new Date(skill.updated_at).toLocaleDateString()}</Text>
+              </div>
+              <Button icon={<DownloadOutlined />} loading={downloading === skill.id}
+                disabled={Boolean(downloading && downloading !== skill.id)} onClick={() => void handleDownload(skill)}>下载</Button>
+            </div>
+          ))}
+        </Drawer>
 
         {/* Category filter pills */}
         <div className="flex flex-wrap items-center gap-2 mb-5">
@@ -361,8 +403,9 @@ export default function SkillsPage() {
                         </Text>
 
                         <div className="flex flex-wrap gap-1 mb-2">
-                          <Tag>{skill.provenance?.created?.type === 'agent' ? '智能体创建' : skill.provenance?.created?.type === 'manual' ? '手工创建' : '历史记录，来源未知'}</Tag>
-                          <Tag>{skill.verification?.status === 'passed' ? '验证通过' : skill.verification?.status === 'failed' ? '验证失败' : '未验证'}</Tag>
+                          <Tag>{skill.is_public ? (skill.can_edit ? '我已共享' : '租户共享') : '仅自己可用'}</Tag>
+                          {skill.can_edit && <Tag>{skill.provenance?.created?.type === 'agent' ? '智能体创建' : skill.provenance?.created?.type === 'manual' ? '手工创建' : '历史记录，来源未知'}</Tag>}
+                          {skill.can_edit && <Tag>{skill.verification?.status === 'passed' ? '验证通过' : skill.verification?.status === 'failed' ? '验证失败' : '未验证'}</Tag>}
                           {!skill.is_active && <Tag>已停用</Tag>}
                         </div>
                         {(skill.provenance?.created?.agent_id || skill.provenance?.created?.session_id || (skill.verification?.status === 'failed' && skill.verification?.note)) && (
@@ -437,6 +480,11 @@ export default function SkillsPage() {
 
                         {/* Action bar */}
                         <div className="mt-auto pt-3 border-t border-border/40 flex items-center gap-0.5">
+                          {!skill.can_edit ? <Button type="link" size="small" onClick={() => openView(skill)}>查看技能</Button> : <>
+                          <Popconfirm title={skill.is_public ? '停止向租户成员共享此技能？' : '将技能正文和附件共享给本租户成员？'}
+                            onConfirm={() => toggleSharing(skill)} okButtonProps={{ loading: sharingId === skill.id }}>
+                            <Button type="link" size="small" loading={sharingId === skill.id}>{skill.is_public ? '取消共享' : '租户共享'}</Button>
+                          </Popconfirm>
                           <Tooltip title="编辑">
                             <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(skill)} className="!text-muted-foreground hover:!text-primary" />
                           </Tooltip>
@@ -453,6 +501,7 @@ export default function SkillsPage() {
                               </Tooltip>
                             </Popconfirm>
                           </div>
+                          </>}
                         </div>
                       </Card>
                     </Col>

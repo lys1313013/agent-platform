@@ -59,6 +59,10 @@ async def resolve_background_tenant(
             raise ExecutionAccessError("来源会话不存在或无权访问")
         if agent_id is not None and session.agent_id != agent_id:
             raise ExecutionAccessError("来源会话的智能体已改变")
+        if session.tenant_id:
+            if tenant_id is not None and tenant_id != session.tenant_id:
+                raise ExecutionAccessError("来源会话与执行租户不一致")
+            tenant_id = session.tenant_id
         agent_id = session.agent_id
     if agent_id is not None:
         owned_tenant = await require_agent_tenant(db, user_id, agent_id)
@@ -81,6 +85,13 @@ class ExecutionScope:
 _execution_scope: ContextVar[ExecutionScope | None] = ContextVar(
     "execution_scope", default=None
 )
+
+
+def execution_user_id(tenant_id: UUID | None = None) -> UUID | None:
+    scope = _execution_scope.get()
+    if scope and (tenant_id is None or scope.tenant_id == tenant_id):
+        return scope.user_id
+    return None
 
 
 def execution_tenant_id(user_id: UUID | None = None) -> UUID | None:

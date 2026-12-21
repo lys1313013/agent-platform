@@ -143,14 +143,14 @@ export default function ApiDocPanel({ agentId, onClose, embedded }: Props) {
                 )}
               </div>
               <div className="flex flex-col gap-1 flex-shrink-0">
-                <Button
+                {doc.can_publish && <Button
                   size="small"
                   icon={<RocketOutlined />}
                   onClick={() => setPublishModalOpen(true)}
                   className="!text-xs"
                 >
                   发布新版本
-                </Button>
+                </Button>}
                 <Button
                   size="small"
                   type="text"
@@ -166,16 +166,16 @@ export default function ApiDocPanel({ agentId, onClose, embedded }: Props) {
             <div className="text-center py-2">
               <ThunderboltOutlined className="text-2xl text-muted-foreground/30 mb-2" />
               <Text type="secondary" className="text-xs block mb-2">
-                尚未发布版本，请先发布一个版本
+                {doc.api_enabled === false ? '租户已关闭智能体 API' : doc.can_publish ? '发布版本后即可调用 API' : '此智能体尚未发布版本'}
               </Text>
-              <Button
+              {doc.can_publish && <Button
                 type="primary"
                 size="small"
                 icon={<RocketOutlined />}
                 onClick={() => setPublishModalOpen(true)}
               >
                 发布第一个版本
-              </Button>
+              </Button>}
             </div>
           )}
         </div>

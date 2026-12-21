@@ -22,6 +22,7 @@ from agent_platform.core.usage import record_llm_usage
 from agent_platform.db.connection import get_session_factory
 from agent_platform.db.models import LLMModel, PetPackage, Session, UserPet
 from agent_platform.llm import LLMMessage, create_provider
+from agent_platform.llm.catalog import available_model_filter
 from agent_platform.pets.service import PetService
 
 logger = logging.getLogger("agent_platform.pets.smart")
@@ -85,27 +86,28 @@ async def load_pet_chat_context(db: AsyncSession, session) -> tuple | None:
     return pet, pkg, vocab
 
 
-async def resolve_bubble_provider(db: AsyncSession, agent):
+async def resolve_bubble_provider(db: AsyncSession, agent, user_id: UUID | None = None):
     """从绑定 Agent 的模型构造 provider；无模型/无 provider 时回退默认模型。"""
     model = None
     if agent is not None and agent.model_id:
         result = await db.execute(
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
-            .where(LLMModel.id == agent.model_id, LLMModel.is_active, LLMModel.tenant_id == agent.tenant_id)
+            .where(LLMModel.id == agent.model_id, available_model_filter(agent.tenant_id))
         )
         model = result.scalar_one_or_none()
     if not model:
         result = await db.execute(
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
-            .where(LLMModel.is_default, LLMModel.is_active, LLMModel.tenant_id == agent.tenant_id)
+            .where(LLMModel.is_default, available_model_filter(agent.tenant_id))
             .limit(1)
         )
         model = result.scalar_one_or_none()
     if not model or not model.provider:
         return None, None
     provider = create_provider(
+        tenant_id=agent.tenant_id, user_id=user_id,
         provider=model.provider.provider_type,
         model=model.model_name,
         base_url=model.provider.base_url,

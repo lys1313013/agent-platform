@@ -131,7 +131,10 @@ async def test_execution_trace_records_concurrent_delegation_and_scopes_queries(
     assert (await client.get(f"/api/observability/traces/{foreign_id}")).status_code == 404
 
     user.role = "user"
-    assert (await client.get(path)).status_code == 403
+    assert (await client.get(path)).status_code == 200
+    assert (await client.get(path, params={"scope": "tenant"})).status_code == 403
+    user.id = uuid4()
+    assert (await client.get(path)).status_code == 404
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

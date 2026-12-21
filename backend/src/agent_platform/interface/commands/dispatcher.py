@@ -27,7 +27,7 @@ async def dispatch(ctx: CommandContext) -> CommandResult:
     # Dynamic skill command fallback.
     skill_cmd = None
     if ctx.db is not None:
-        skill_cmd = await dynamic.find_skill_command(ctx.db, ctx.user_id, name)
+        skill_cmd = await dynamic.find_skill_command(ctx.db, ctx.user_id, name, ctx.tenant_id)
     if skill_cmd is not None:
         return await _run(ctx, skill_cmd)
 
@@ -35,7 +35,7 @@ async def dispatch(ctx: CommandContext) -> CommandResult:
 
 
 async def _run(ctx: CommandContext, cmd: Command) -> CommandResult:
-    if not _allowed(ctx.user, cmd.permission):
+    if cmd.permission != "user" and not await _allowed(ctx.db, ctx.user, ctx.tenant_id, cmd.permission):
         return CommandResult(content=f"无权限执行 `{cmd.usage_text}`。")
 
     try:
@@ -54,12 +54,12 @@ async def _run(ctx: CommandContext, cmd: Command) -> CommandResult:
         return CommandResult(content=f"执行 `/{cmd.name}` 时出错，请稍后重试。")
 
 
-async def dynamic_commands(db, user_id: str) -> list[Command]:
+async def dynamic_commands(db, user_id: str, tenant_id=None) -> list[Command]:
     """Visible dynamic skill commands (for /commands and /api/commands)."""
-    names = await dynamic.list_skill_names(db, user_id)
+    names = await dynamic.list_skill_names(db, user_id, tenant_id)
     cmds: list[Command] = []
     for name in names:
-        cmd = await dynamic.find_skill_command(db, user_id, name)
+        cmd = await dynamic.find_skill_command(db, user_id, name, tenant_id)
         if cmd is not None:
             cmds.append(cmd)
     return cmds

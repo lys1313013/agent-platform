@@ -11,7 +11,10 @@ from agent_platform.core.context import current_agent_id
 from agent_platform.db.models import Agent, Memory, Session, Tenant, TenantMembership, User
 from agent_platform.memory.daily import DailyMemoryService, local_today, run_daily_consolidation
 from agent_platform.memory.handlers import handle_memory_read, handle_memory_write
+from agent_platform.memory.scope import memory_tenant
 from agent_platform.memory.service import MemoryService
+
+pytestmark = pytest.mark.usefixtures("memory_tenant_scope")
 
 
 @pytest.fixture
@@ -98,7 +101,7 @@ async def test_tools_use_child_context_and_session_fallback(db_session, factory)
 @pytest.mark.asyncio
 async def test_extraction_and_daily_cron_preserve_scope(db_session, factory, monkeypatch):
     user, a, b = uuid4(), uuid4(), uuid4()
-    tenant = Tenant(id=uuid4(), name="memory-scope", slug=str(uuid4()))
+    tenant = Tenant(id=memory_tenant(), name="memory-scope", slug=str(uuid4()))
     db_session.add_all([tenant, User(id=user, username="scope", email="scope@test.local",
                                     password_hash="test", tenant_id=tenant.id),
                         TenantMembership(user_id=user, tenant_id=tenant.id),
@@ -116,7 +119,7 @@ async def test_extraction_and_daily_cron_preserve_scope(db_session, factory, mon
     monkeypatch.setattr('agent_platform.memory.service.create_default_provider_for_user', AsyncMock(return_value=provider))
     created = await MemoryService.extract_memories_from_conversation(user, sessions[0].id, [])
     assert len(created) == 2 and all(m.agent_id == a for m in created)
-    db_session.add(Memory(user_id=user, agent_id=b, layer='L3', content='B专属摘要'))
+    db_session.add(Memory(user_id=user, tenant_id=tenant.id, agent_id=b, layer='L3', content='B专属摘要'))
     await db_session.commit()
     prompts = []
     async def writer(uid, prompt):
@@ -136,10 +139,10 @@ async def test_extraction_and_daily_cron_preserve_scope(db_session, factory, mon
 @pytest.mark.asyncio
 async def test_management_api_scope_and_promotion(client, db_session):
     from agent_platform.auth.dependencies import get_current_user
-    from agent_platform.db.models import DEFAULT_TENANT_ID, Agent
+    from agent_platform.db.models import Agent
     from agent_platform.interface.api import app
 
-    user = SimpleNamespace(id=uuid4(), tenant_id=DEFAULT_TENANT_ID)
+    user = SimpleNamespace(id=uuid4(), tenant_id=memory_tenant())
     agent = Agent(name='scope-test', created_by=user.id, tenant_id=user.tenant_id)
     foreign = Agent(name='other-tenant', created_by=user.id, tenant_id=uuid4())
     db_session.add_all([agent, foreign])

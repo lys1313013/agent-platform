@@ -3,6 +3,7 @@ import { request, uploadForm, downloadBlob } from './transport';
 // ---- Workspaces ----
 
 export interface Workspace {
+  tenant_id?: string | null;
   id: string;
   name: string;
   slug: string;
@@ -27,8 +28,8 @@ export interface WorkspaceFileList {
 }
 
 export const workspacesApi = {
-  list() {
-    return request<Workspace[]>('/workspaces');
+  list(includeArchive = false) {
+    return request<Workspace[]>(includeArchive ? '/workspaces?include_archive=true&limit=200' : '/workspaces');
   },
 
   create(name: string, description?: string) {

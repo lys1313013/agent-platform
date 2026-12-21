@@ -17,8 +17,17 @@ from agent_platform.db.models import (
     Session,
     Tenant,
     TenantMembership,
-    User,
 )
+
+
+def in_session_tenant(tenant_id: UUID):
+    """Use the original agent only for sessions predating explicit ownership."""
+    return or_(
+        Session.tenant_id == tenant_id,
+        and_(Session.tenant_id.is_(None), Session.agent_id.in_(
+            select(Agent.id).where(Agent.tenant_id == tenant_id)
+        )),
+    )
 
 
 def visible_sessions(user_id: UUID, tenant_id: UUID, *, command_scope: bool = False, allow_private: bool = True):
@@ -48,10 +57,10 @@ def visible_sessions(user_id: UUID, tenant_id: UUID, *, command_scope: bool = Fa
             or_(Session.browser_private.is_(False), private_scope),
         )
     )
-    if command_scope:
-        visible_agent = visible_agent.where(Agent.tenant_id == tenant_id)
+    visible_agent = visible_agent.where(Agent.tenant_id == tenant_id)
     query = select(Session).where(
         Session.user_id == user_id, Session.source != "room",
+        in_session_tenant(tenant_id),
         or_(and_(Session.agent_id.is_(None), Session.browser_private.is_(False)), visible_agent.exists()),
     )
     if not allow_private:
@@ -62,6 +71,10 @@ def visible_sessions(user_id: UUID, tenant_id: UUID, *, command_scope: bool = Fa
 async def authorize_session(db, session: Session, user_id: UUID, *, tenant_id: UUID | None = None) -> UUID:
     if session.user_id != user_id or session.source == "room":
         raise HTTPException(404, "Session not found")
+    if session.tenant_id is not None:
+        if tenant_id and session.tenant_id != tenant_id:
+            raise HTTPException(403, "会话与执行租户不一致")
+        tenant_id = session.tenant_id
     try:
         if session.agent_id:
             if session.browser_private:
@@ -76,11 +89,11 @@ async def authorize_session(db, session: Session, user_id: UUID, *, tenant_id: U
         else:
             if session.browser_private:
                 raise HTTPException(404, "Session not found")
-            # Only unbound interactive sessions use the selected tenant. Runs
-            # pass their immutable tenant explicitly, including after UI changes.
-            actual = tenant_id or await db.scalar(select(User.tenant_id).where(User.id == user_id))
-            if actual is None:
-                raise ExecutionAccessError("无法确定会话租户")
+            # A prior run or pending confirmation may have pinned a verified source tenant.
+            # Never resolve an existing conversation from the current UI selection.
+            if tenant_id is None:
+                raise ExecutionAccessError("历史会话没有可靠的租户归属，仅可导出，请新建会话")
+            actual = tenant_id
             await require_execution_user(db, user_id, actual)
     except ExecutionAccessError as error:
         raise HTTPException(403, str(error)) from error

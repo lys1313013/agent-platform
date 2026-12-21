@@ -46,6 +46,10 @@ MODELS = list(_all_models())
 
 
 def _sentinel(col):
+    if (col.table.name, col.name) == ("tenant_memberships", "role"):
+        return "member"
+    if col.name == "is_suspended":
+        return False  # The generic fixture enables resources and publishes skills.
     t = col.type
     if isinstance(t, Uuid):
         return uuid.uuid4()

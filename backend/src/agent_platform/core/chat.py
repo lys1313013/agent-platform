@@ -46,14 +46,16 @@ from agent_platform.db.models import (
     GraphKnowledgeBase,
     KnowledgeBase,
     LLMModel,
+    Skill,
     User,
     UserConfig,
     UserProfile,
 )
 from agent_platform.llm import LLMMessage, LLMProvider, ToolCall, create_provider
+from agent_platform.llm.catalog import available_model_filter
 from agent_platform.memory.service import MemoryService
 from agent_platform.observation import get_langfuse_client
-from agent_platform.skills.service import SkillService
+from agent_platform.skills.service import SkillService, skill_filter
 from agent_platform.tools.executor import ToolExecutor
 from agent_platform.tools.mcp.selection import is_mcp_tool_allowed
 from agent_platform.tools.registry import Tool
@@ -110,10 +112,17 @@ async def load_agent(
 
     if user is not None:
         # User-scoped: apply knowledge-base visibility and agent ownership filter.
+        from agent_platform.auth.permissions import visible_filter
         stmt = stmt.options(
             with_loader_criteria(
+                Skill, Skill.is_active & skill_filter(user.id, effective_tenant, shared=True), include_aliases=True,
+            ),
+            with_loader_criteria(
+                Agent, Agent.is_active & visible_filter(Agent, user.id, effective_tenant), include_aliases=True,
+            ),
+            with_loader_criteria(
                 KnowledgeBase,
-                (KnowledgeBase.tenant_id == effective_tenant)
+                KnowledgeBase.is_active & (KnowledgeBase.tenant_id == effective_tenant)
                 & or_(
                     KnowledgeBase.visibility == "tenant",
                     KnowledgeBase.created_by == user.id,
@@ -122,7 +131,7 @@ async def load_agent(
             ),
             with_loader_criteria(
                 GraphKnowledgeBase,
-                (GraphKnowledgeBase.tenant_id == effective_tenant)
+                GraphKnowledgeBase.is_active & (GraphKnowledgeBase.tenant_id == effective_tenant)
                 & or_(
                     GraphKnowledgeBase.visibility == "tenant",
                     GraphKnowledgeBase.created_by == user.id,
@@ -156,7 +165,7 @@ async def load_chat_agent(db: AsyncSession, agent_id: UUID | None, session_id: U
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
         from agent_platform.core.session_access import authorize_session
-        await authorize_session(db, session, user.id, tenant_id=pinned_tenant_id)
+        pinned_tenant_id = await authorize_session(db, session, user.id, tenant_id=pinned_tenant_id)
         if agent_id is not None and agent_id != session.agent_id:
             raise HTTPException(409, "智能体与会话绑定不一致，请新建会话或显式切换智能体")
         agent_id = session.agent_id
@@ -201,7 +210,10 @@ def filter_tools_by_agent(
     """
     from agent_platform.tools.executor import visible_registry_tools
 
-    all_tools = visible_registry_tools(tool_executor, getattr(agent, "tenant_id", None))
+    all_tools = visible_registry_tools(
+        tool_executor, getattr(agent, "tenant_id", None),
+        include_remote=bool(agent and agent.enabled_tools),
+    )
     blacklist = set(extra_blacklist or ())
     from agent_platform.browser.tools import NAMES as LOCAL_BROWSER_TOOLS
     from agent_platform.cloud_browser.tools import NAMES as CLOUD_BROWSER_TOOLS
@@ -372,24 +384,27 @@ async def build_system_prompt_with_memories(
     prompt_config: dict | None = None,
 ) -> str:
     """Build system prompt with L1/L2/L3 memories and relevant skills injected."""
-    memory_top_k = await get_memory_top_k(db, user_id)
-    memory_data = await MemoryService.get_memories_for_prompt(
-        db, user_id, user_message, top_k=memory_top_k, agent_id=agent.id if agent else None
-    )
-
     tenant_id = tenant_id or execution_tenant_id(user_id) or (agent.tenant_id if agent else None)
     if tenant_id is None:
         raise ValueError("System prompt requires an explicit execution tenant")
 
+    from agent_platform.core.execution_scope import bind_execution_scope
+
+    memory_top_k = await get_memory_top_k(db, user_id)
+    with bind_execution_scope(user_id, tenant_id, agent_id=agent.id if agent else None):
+        memory_data = await MemoryService.get_memories_for_prompt(
+            db, user_id, user_message, top_k=memory_top_k, agent_id=agent.id if agent else None
+        )
+
     if prompt_config is None:
         matched_skills = await SkillService.get_skills_for_prompt(
-            db, user_id, user_message, top_k=3, bound_skills=agent.skills if agent else None,
+            db, user_id, user_message, top_k=3, tenant_id=tenant_id, bound_skills=agent.skills if agent else None,
         )
         children = agent.children if agent else []
     else:
         bindings = PublishedBindings.from_snapshot(prompt_config)
         matched_skills = await SkillService.get_skills_for_prompt(
-            db, user_id, user_message, top_k=3, bound_skill_ids=bindings.skill_ids,
+            db, user_id, user_message, top_k=3, tenant_id=tenant_id, bound_skill_ids=bindings.skill_ids,
         )
         children = []
         if bindings.child_ids:
@@ -454,7 +469,7 @@ async def resolve_model(
         result = await db.execute(
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
-            .where(LLMModel.id == model_id, LLMModel.is_active, LLMModel.tenant_id == tenant_id)
+            .where(LLMModel.id == model_id, available_model_filter(tenant_id))
         )
         model_to_use = result.scalar_one_or_none()
 
@@ -462,7 +477,7 @@ async def resolve_model(
         result = await db.execute(
             select(LLMModel)
             .options(selectinload(LLMModel.provider))
-            .where(LLMModel.is_default, LLMModel.is_active, LLMModel.tenant_id == tenant_id)
+            .where(LLMModel.is_default, available_model_filter(tenant_id))
             .limit(1)
         )
         model_to_use = result.scalar_one_or_none()
@@ -474,6 +489,7 @@ async def resolve_model(
 
 async def build_agent_provider(
     db: AsyncSession, *, tenant_id: UUID, config: AgentRuntimeConfig, resolved_model: LLMModel | None = None,
+    user_id: UUID | None = None,
 ) -> LLMProvider:
     """Resolve and build providers consistently for root and delegated execution."""
     model_to_use = resolved_model or await resolve_model(db, tenant_id=tenant_id, model_id=config.model_id)
@@ -481,6 +497,7 @@ async def build_agent_provider(
         raise ModelUnavailableError("模型与执行租户不一致")
 
     provider = create_provider(
+        tenant_id=tenant_id, user_id=user_id,
         provider=model_to_use.provider.provider_type,
         model=model_to_use.model_name,
         base_url=model_to_use.provider.base_url,
@@ -531,7 +548,7 @@ async def build_agent_loop(
         max_iterations=agent_max_iterations,
         enable_retry=agent_enable_retry if agent_enable_retry is not None else True,
     )
-    provider = await build_agent_provider(db, tenant_id=tenant_id, config=config, resolved_model=resolved_model)
+    provider = await build_agent_provider(db, tenant_id=tenant_id, config=config, resolved_model=resolved_model, user_id=user_id)
 
     return AgentLoop(
         execution_tenant_id=tenant_id,
@@ -560,26 +577,20 @@ async def resolve_trust_level(db: AsyncSession, user_id: UUID | None) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def resolve_workspace(
-    db: AsyncSession,
-    session: Session,
-    user_id: UUID,
-):
-    """Resolve the workspace for a chat session.
-
-    Returns (workspace_id, workspace_slug). A session with an owned workspace
-    keeps it; otherwise falls back to the user's default workspace. Sandbox is
-    user-bound, so the workspace only isolates files, not the container.
-    """
+async def resolve_workspace(db: AsyncSession, session: Session, user_id: UUID, *, tenant_id: UUID):
+    """Use a session-owned workspace or this user's default in its verified tenant."""
     from agent_platform.workspaces.service import WorkspaceService
 
+    if session.user_id != user_id or (session.tenant_id and session.tenant_id != tenant_id):
+        raise ExecutionAccessError("工作区与会话归属不一致")
     if session.workspace_id is not None:
-        owned = await WorkspaceService.get_workspace(db, session.workspace_id, user_id)
+        owned = await WorkspaceService.get_workspace(db, session.workspace_id, user_id, tenant_id=tenant_id)
         if owned is not None:
             return owned.id, owned.slug
 
-    workspace = await WorkspaceService.get_or_create_default(db=db, user_id=user_id)
-    if session.workspace_id != workspace.id:
+    workspace = await WorkspaceService.get_or_create_default(db=db, user_id=user_id, tenant_id=tenant_id)
+    # A pre-migration pointer is historical data. Never remap it during execution.
+    if session.workspace_id is None:
         session.workspace_id = workspace.id
         await db.flush()
     return workspace.id, workspace.slug
@@ -858,7 +869,7 @@ async def update_context_summary(
             if tenant_id is not None:
                 from agent_platform.core.auto_title import resolve_utility_provider
 
-                utility = await resolve_utility_provider(db, tenant_id)
+                utility = await resolve_utility_provider(db, tenant_id, user_id)
 
         # The loaded history is capped by the soft limit, so throttle on the
         # session's absolute message count instead of len(history).

@@ -14,6 +14,7 @@ from agent_platform.channels.binding import unbind_external
 from agent_platform.channels.inbox import ChannelUnavailable
 from agent_platform.channels.pipeline import ChannelInboundPipeline
 from agent_platform.db.models import (
+    Agent,
     ChannelBinding,
     ChannelConfig,
     ChannelInboxEvent,
@@ -116,6 +117,7 @@ async def test_rotation_fences_prior_receiver(db_session, engine, monkeypatch):
 
 async def test_rebind_invalidates_mapping_and_queued_identity(db_session, engine, monkeypatch):
     channel = config()
+    channel.visibility = "tenant"
     tenant = Tenant(id=channel.tenant_id, name="tenant", slug="inbox")
     users = [User(id=uuid4(), username=name, email=f"{name}@test.net", password_hash="x", tenant_id=tenant.id)
              for name in ("previous", "next")]
@@ -123,6 +125,8 @@ async def test_rebind_invalidates_mapping_and_queued_identity(db_session, engine
     def binding(user):
         return ChannelBinding(channel_id=channel.id, tenant_id=tenant.id, external_id="person", user_id=user.id)
     await db_session.flush()
+    db_session.add(Agent(id=channel.agent_id, tenant_id=tenant.id, created_by=users[0].id,
+                         name="shared", visibility="tenant"))
     original = Session(user_id=users[0].id, agent_id=channel.agent_id, title="private")
     db_session.add_all([original, binding(users[0])])
     await db_session.flush()
@@ -145,6 +149,52 @@ async def test_rebind_invalidates_mapping_and_queued_identity(db_session, engine
     ctx = await worker._resolve_context(db_session, message(channel, "new"))
     assert ctx.user_id == users[1].id and ctx.session_id != original.id
     assert (await db_session.get(Session, ctx.session_id)).user_id == users[1].id
+
+
+async def test_shared_notifications_do_not_grant_agent_commands_or_private_history(db_session, engine, monkeypatch):
+    from agent_platform.core.execution_scope import execution_tenant_id
+    from agent_platform.db.connection import current_user_id
+
+    channel = config()
+    channel.id = uuid4()
+    channel.tenant_owned = True
+    channel.visibility = "tenant"
+    tenant = Tenant(id=channel.tenant_id, name="notifications", slug="notifications")
+    user = User(id=uuid4(), username="reader", email="reader@example.org", password_hash="x", tenant_id=tenant.id)
+    agent = Agent(id=channel.agent_id, tenant_id=tenant.id, created_by=channel.created_by,
+                  name="notifications", visibility="private")
+    db_session.add_all([
+        channel, tenant, user, agent, TenantMembership(tenant_id=tenant.id, user_id=user.id),
+        ChannelBinding(channel_id=channel.id, tenant_id=tenant.id, external_id="person", user_id=user.id),
+    ])
+    await db_session.commit()
+    worker = setup_worker(channel, engine, monkeypatch)
+    worker._handle_unified_command = AsyncMock(return_value=True)
+    worker._drive_agent = AsyncMock()
+    await worker._handle(message(channel, text="/cron list"))
+    await worker._handle(message(channel, text="/new"))
+    await worker._handle(message(channel))
+    worker._handle_unified_command.assert_not_awaited()
+    worker._drive_agent.assert_not_awaited()
+    assert await db_session.scalar(select(Session.id).where(Session.user_id == user.id)) is None
+    assert "智能体的使用权限" in worker.adapter.send.await_args.args[1]
+
+    agent.visibility = "tenant"
+    old = Session(user_id=user.id, tenant_id=tenant.id, agent_id=agent.id, browser_private=True)
+    db_session.add(old)
+    await db_session.flush()
+    db_session.add(ChannelSessionMapping(channel_id=channel.id, external_id="person",
+                                         chat_id="chat", session_id=old.id))
+    await db_session.commit()
+    previous = current_user_id.get()
+    await worker._handle(message(channel, text="/cron list"))
+    worker._handle_unified_command.assert_awaited_once()
+    assert worker._handle_unified_command.await_args.args[2].session_id != old.id
+    assert current_user_id.get() == previous and execution_tenant_id() is None
+    worker._drive_agent.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await worker._handle(message(channel))
+    assert current_user_id.get() == previous and execution_tenant_id() is None
 
 
 async def test_pending_file_survives_restart_and_expires_in_same_session(db_session, engine, monkeypatch):
@@ -181,7 +231,7 @@ async def test_enable_after_rotation_replaces_registered_transport(db_session, m
     await db_session.commit()
     manager = ChannelConnectionManager(None)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(channel_connection_manager=manager)))
-    user = SimpleNamespace(tenant_id=channel.tenant_id)
+    user = SimpleNamespace(tenant_id=channel.tenant_id, id=channel.created_by)
     monkeypatch.setattr(channels, "_verify_channel_credentials", AsyncMock())
     await manager.start_channel(channel)
     try:

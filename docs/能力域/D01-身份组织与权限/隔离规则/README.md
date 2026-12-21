@@ -1,114 +1,46 @@
 # 用户与租户隔离
 
-平台是多租户架构。每张业务表按归属维度分为三类：**租户级**（tenant_id，租户内共享）、**用户级**（user_id，仅本人可见）、**全局级**（无归属字段）。
-
-隔离主要依赖**应用层权限校验与查询过滤**（SQLAlchemy where 条件）；部分表的迁移包含 PostgreSQL RLS policy，不能假定所有业务表均有数据库策略兜底（见下文「隔离机制」）。
+界面选择、执行租户和资源所有权分别判断。业务操作要求账号活跃、执行租户有效且存在成员关系。进入执行上下文本身不授予权限。
 
 ## 一、归属维度总表
 
-| 功能模块 | 表 | 归属字段 | 维度 | 附加控制 |
-|---|---|---|---|---|
-| 智能体 | `agents` | `tenant_id` + `created_by` | 租户级 | `visibility`: tenant/private |
-| 知识库 | `knowledge_bases` | `tenant_id` + `created_by` | 租户级 | `visibility`: tenant/private |
-| MCP 服务器 | `mcp_servers` | `tenant_id` | 租户级 | — |
-| IM 渠道配置 | `channel_configs` | `tenant_id` + `created_by` | 租户级 | — |
-| 渠道用户绑定 | `channel_bindings` | `tenant_id` + `user_id` | 租户级 | 绑定目标指向具体用户 |
-| 渠道绑定码 | `channel_bind_codes` | `tenant_id` | 租户级 | — |
-| 渠道会话映射 | `channel_session_mappings` | 无归属字段 | 跟随渠道 | 通过 channel_id 间接归属 |
-| 宠物包 | `pet_packages` | `tenant_id` + `owner_id` | 租户级 | `visibility`: private/tenant/public/official |
-| 会话 | `sessions` | `user_id` | 用户级 | — |
-| 消息 | `messages` | `user_id` | 用户级 | — |
-| 记忆 | `memories` | `tenant_id` + `user_id` | 用户级 | 仅本人（L1/L2/L3），tenant_id 为归属标记不做共享 |
-| 每日记忆 | `daily_memories` | `tenant_id` + `user_id` | 用户级 | 仅本人，按用户、智能体作用域和日期记录 |
-| 技能 | `skills` | `user_id` | 用户级 | — |
-| 工作空间（文件存储） | `workspaces` | `user_id` | 用户级 | 仅本人 |
-| 定时任务 | `cron_jobs` | `tenant_id` + `user_id` | 用户级，绑定执行租户 | 仅所有者可查看、修改、删除和触发 |
-| 定时任务运行记录 | `cron_job_runs` | `tenant_id` + `user_id` | 用户级，绑定执行租户 | 输出可能包含所有者私有记忆，仅所有者可读 |
-| 用户画像 | `user_profiles` | `user_id` + `tenant_id` | 用户及租户 | 每个租户独立画像 |
-| 画像版本 | `portrait_versions` | `user_id` + `tenant_id` | 用户及租户 | 跟随画像 |
-| 用户配置 | `user_configs` | `user_id` | 用户级 | — |
-| 刷新令牌 | `refresh_tokens` | `user_id` | 用户级 | — |
-| 追踪 | `traces` | `user_id` | 用户级 | — |
-| 沙箱会话 | `sandbox_sessions` | `user_id` | 用户级 | — |
-| 用量统计 | `token_usage_daily` | `user_id` | 用户级 | — |
-| 用户宠物实例 | `user_pets` | `user_id` | 用户级 | — |
-| 宠物经验流水 | `pet_exp_logs` | `user_id` | 用户级 | — |
-| 委派记录 | `delegations` | `user_id` | 用户级 | — |
-| 审计日志 | `audit_logs` | `user_id`（可空） | 用户级 | — |
-| 租户 | `tenants` | — | 全局级 | 平台级主体 |
-| 租户成员 | `tenant_memberships` | `tenant_id`+`user_id` | 全局级 | 租户-用户多对多 |
-| LLM 提供商 | `llm_providers` | `tenant_id` | 租户级 | 模型关联提供商 |
-| LLM 模型 | `llm_models` | `tenant_id` | 租户级 | 按执行租户选模型 |
-| 远程工具 | `remote_tools` | — | 全局级 | 无归属字段 |
-| 系统配置 | `system_config` | — | 全局级 | 平台级配置 |
+| 功能 | 数据表 | 归属与补充校验 |
+|---|---|---|
+| 账号、成员 | `users`、`tenant_memberships` | 账号记录平台角色和当前选择，每一条成员关系独立保存租户角色 |
+| 智能体、知识、图谱 | `agents`、`knowledge_bases`、`graph_knowledge_bases` | `tenant_id`、`created_by`、`tenant_owned`、`visibility`。绑定的数据源完整性另行复核 |
+| 渠道、MCP、远程工具 | `channel_configs`、`mcp_servers`、`remote_tools` | 同上。历史连接按公共配置处理，历史渠道按原绑定保留访问 |
+| 渠道绑定 | `channel_bindings`、`channel_bind_codes`、`channel_session_mappings` | 绑定码限定渠道及租户，只允许为本人绑定。映射跟随渠道，解绑时失效 |
+| 定时任务 | `cron_jobs`、`cron_job_runs` | 原租户与所有者，收件人同时校验 `channel_id` 和 `channel_binding_id` |
+| 聊天 | `sessions`、`messages`、`chat_runs` | 本人会话和明确的执行来源，房间、浏览器私密会话另有授权 |
+| 记忆、画像 | `memories`、`daily_memories`、`user_profiles`、`portrait_versions` | 租户与用户的交集。历史版本按来源验证，记忆另区分智能体 |
+| 技能、文件 | `skills`、`workspaces` | 新记录同时记录租户和用户。技能可在租户内分享，工作区只对本人开放 |
+| 模型与供应商 | `llm_models`、`llm_providers` | 均须属于实际租户并启用 |
+| 运营 | `agent_trace_logs`、`tenant_usage_daily`、`audit_logs` | 按真实来源。旧 `token_usage_daily` 不能用于反推租户数据 |
+| 宠物 | `pet_packages`、`user_pets`、`pet_exp_logs` | 包有租户和所有者。领养与外观偏好属账号，智能体使用权在运行时单独复核 |
+| 登录与个人偏好 | `refresh_tokens`、`user_configs` | 账号级 |
+| 配置 | `system_config` | 平台配置使用单独的键。标题模型按租户 ID 区分，标题提示词全平台共用 |
 
-关联表（无独立归属，跟随主资源）：`agent_relationships`、`agent_skills`、`agent_knowledge_bases`、`agent_versions`（跟随 agent）、`skill_versions`（跟随 skill）。
+## 二、个人资源和租户公共资源
 
-## 二、租户级与用户级的区别
+`tenant_owned=false` 的资源由创建者维护。`tenant_owned=true` 的资源由所属租户的管理员维护。`created_by` 保留创建来源。租户治理只允许查看运行所需的元数据、暂停及审计，不包含他人的私人正文或操作凭证。
 
-**租户级资源**（有 `tenant_id`）：
-- 属于整个租户，租户内所有成员共享
-- 配合 `visibility` / `created_by` 做二级控制（见第三节）
-- **跨租户完全不可见**——执行时 `tenant_id == 执行对象所属租户` 是硬性过滤条件；管理列表按界面当前租户过滤
-- 典型：智能体、知识库、MCP、IM 渠道、宠物包
+## 三、可见性与使用权
 
-**用户级资源**（只有 `user_id`）：
-- 严格属于单个用户，无任何共享机制
-- 永远按 `WHERE user_id = 当前用户` 过滤
-- 即使同租户的另一成员也看不到
-- 典型：会话/消息、记忆、工作空间、用户宠物、用量
-
-**全局级资源**：
-- 无归属字段，所有租户、所有用户可见
-- 典型：远程工具、系统配置、租户主体本身
-
-## 三、visibility 可见性控制
-
-租户级资源内部用 `visibility` 字段细分可见范围。
-
-**Agent / KnowledgeBase**（值域：`tenant` / `private`，默认 `tenant`）：
-- `tenant`：租户内所有成员可见、可选用（默认）
-- `private`：仅 `created_by` 创建者本人可见
-
-列表查询的实际过滤条件（`agents.py`）：
-```python
-(Agent.tenant_id == user.tenant_id) & or_(
-    Agent.visibility == "tenant",
-    Agent.created_by == user.id,
-)
-```
-
-**PetPackage**（值域：`private` / `tenant` / `public` / `official`，默认 `private`）：
-- `private`：仅创建人（`owner_id`）
-- `tenant`：租户内共享
-- `public`：跨租户公开
-- `official`：平台官方包（管理员维护）
+`private` 仅本人，`tenant` 允许同租户成员按功能使用。共享不等于转交。`legacy` 用于尚未确认共享范围的历史机器人，只有原绑定用户可使用。宠物公开市场和官方发布有单独规则。详情见[角色与资源权限](../权限调整方案.md)。
 
 ## 四、用户归属租户
 
-- `users.tenant_id`：用户在界面当前选中的租户；切换会更新该字段，不代表用户只有这一个租户
-- `tenant_memberships`：用户与租户的多对多关系，支持一个用户属于多个租户
-- 管理页面按 `user.tenant_id` 过滤；执行对象使用自身租户并独立检查成员资格，见第七节
+`users.tenant_id` 记录当前界面选择。仅 `tenant_memberships.role` 表示租户角色。失效的界面选择不提供业务授权。平台恢复入口只依赖有效的平台身份。
 
 ## 五、隔离机制
 
-- 应用层：所有路由在查询时显式拼接 `tenant_id` / `user_id` 过滤条件（SQLAlchemy where）。这是实际的隔离手段。
-- 数据库层：`db/connection.py` 的 `get_db()` 会执行 `SET LOCAL app.current_user_id = '<uid>'`，把当前用户 ID 写入 PostgreSQL 会话变量。
-- 部分表的迁移包含 `CREATE POLICY` / `ENABLE ROW LEVEL SECURITY`（如 `e1f2a3b4c5d6_durable_web_chat_runs.py`、`f2a3b4c5d6e7_memory_history_and_organization.py`）。实际启用情况取决于部署迁移和数据库角色；这些用户隔离策略不能代替租户成员资格及资源可见性校验。
-- 后台入口显式设置 `current_user_id`，相应数据库事务设置 `app.current_user_id`；执行租户另由 `core/execution_scope.py` 传播。用户身份和执行租户是两个独立维度，不能用用户的界面当前租户推断后台任务归属。
+- 应用在 SQL 查询中显式限制租户、用户和可见性。条件要覆盖列表、详情、搜索、计数、操作和异步回调。
+- 登录鉴权通过 `set_db_user` 设置事务内的 `app.current_user_id`。后台入口显式绑定用户。部分用户表另有 PostgreSQL RLS 策略，不能代替租户和资源权限。
+- `auth/permissions.py` 提供通用判断，`auth/memberships.py` 负责授权变化与撤权处理，`core/execution_scope.py` 传递已校验的执行上下文。
 
-## 六、新表归属判定指南
+## 六、新表归属判定
 
-新增功能时，按以下问题确定归属维度：
-
-1. 该资源需要被**同一租户内多个用户共享**吗？
-   - 需要 → 租户级：加 `tenant_id` 字段；若还要区分「仅创建者可见」→ 加 `visibility` + `created_by`
-   - 不需要，仅本人 → 用户级：加 `user_id` 字段
-2. 需要跨租户可见吗？（如平台公开内容）→ 在租户级基础上扩 visibility 值域，如宠物包的 `public`/`official`
-3. 需要全局唯一、所有租户共用吗？（如系统设置）→ 全局级，不加归属字段
-
-判定后：租户级表加 `Index(tenant_id)`；用户级表加 `Index(user_id)`；路由查询务必拼接对应过滤条件，不要遗漏。
-
+跟随业务对象的记录从可信父对象取得租户。独立业务数据显式保存租户和所有者，按列表和唯一性需求设置索引。只有真正的账号偏好或平台配置可以不携带业务租户。历史归属不得根据当前界面推断。
 
 ## 七、执行租户契约
 
@@ -122,7 +54,7 @@
 | IM 消息及斜杠命令 | `ChannelConfig.tenant_id` | 渠道启用、渠道绑定、成员资格、智能体及资源权限 |
 | 协作房间 | `ChatRoom.tenant_id` | 房间归属、成员资格、智能体权限；运行心跳检查实际成员资格，不检查界面选择 |
 | Web、WebSocket、发布版 API、宠物会话 | 指定/会话绑定的 `Agent.tenant_id` | 用户身份、会话归属、租户成员资格、智能体可见性 |
-| 新的无智能体交互 | 入口处捕获一次当前租户 | 入口权限校验；后续沿用捕获值 |
+| 新的无智能体交互 | 入口处捕获并保存 `Session.tenant_id` | 后续沿用捕获值。缺少可信来源的旧会话只能由本人导出普通问答文字 |
 | 已有子智能体 | 父执行租户，子对象必须同租户 | 父子关系、成员资格、子智能体可见性和知识库权限 |
 | 临时子智能体 | 父执行租户 | 父任务已授权的上下文、工具白名单、委派层级限制 |
 | 会话记忆提取、实时每日记忆 | 来源会话的智能体及入口捕获的租户 | 会话所有权、来源一致性、成员资格；不读取最新界面租户 |
@@ -136,7 +68,7 @@
 3. `bind_execution_scope` 绑定用户、租户与智能体上下文；`AgentLoop.run` 为工具并发任务传播该上下文，并在正常结束、异常、取消时清理。
 4. `build_agent_loop` 和发布版构造器把选模型使用的租户传给循环；直接实例化 `AgentLoop` 也必须明确执行租户。运行观测与 Hook 读取该值，不使用用户级缓存。
 5. 跨越请求生命周期的记忆任务携带来源信息并重新授权。缺失来源、成员被移除、租户停用或来源租户不一致时，不执行模型调用或写入。
-6. 技能、工作空间及用户共享记忆仍保留已有用户级权限和共享语义；本次修复不把它们改成租户共享资源。
+6. 技能、工作区和记忆在当前租户内按本人过滤。技能必须经显式分享才可供同租户其他成员使用。
 7. 代码变更不包含历史错归属记录的修正，也不包含重复任务清理、星期表达式修正或补发通知。这些操作单独评估和授权。
 
 ### 验证要求

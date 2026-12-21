@@ -1091,6 +1091,10 @@ CREATE_CRON_JOB = Tool(
                     "Additional JSON configuration for the task execution."
                 ),
             },
+            "channel_binding_id": {
+                "type": "string",
+                "description": "Recipient binding UUID belonging to the current user and channel. Required when multiple accounts are bound.",
+            },
             "channel_id": {
                 "type": "string",
                 "description": (

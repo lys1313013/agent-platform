@@ -21,7 +21,8 @@ from pydantic import BaseModel, Field, JsonValue, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_platform.auth.dependencies import AdminUser, CurrentUser, ExecutionUser
+from agent_platform.auth.dependencies import CurrentUser, ExecutionUser
+from agent_platform.auth.permissions import audit, can_manage, is_tenant_admin, require_management
 from agent_platform.core.agent import AgentLoop, AgentStep, DelegationContext
 from agent_platform.core.chat import ModelUnavailableError, build_tools_schema
 from agent_platform.core.chat_history import ChatTurnRecorder
@@ -31,11 +32,12 @@ from agent_platform.core.context import (
     prepared_history,
 )
 from agent_platform.core.execution import ChatExecutionService
+from agent_platform.core.execution_scope import bind_execution_scope
 from agent_platform.core.runtime_config import AgentRuntimeConfig, PublishedBindings
 from agent_platform.core.session_access import owned_session
 from agent_platform.db import Message, Session
 from agent_platform.db.connection import get_db
-from agent_platform.db.models import Agent, AgentVersion, User
+from agent_platform.db.models import Agent, AgentVersion, Tenant, User
 from agent_platform.interface.contracts import EventStreamResponse, sse_contract
 from agent_platform.tools.executor import ToolExecutor
 
@@ -107,6 +109,8 @@ class AgentApiDoc(BaseModel):
     thinking_enabled: bool = False
     tool_count: int = 0
     skill_count: int = 0
+    can_publish: bool = False
+    api_enabled: bool = True
     has_published_version: bool = False
     latest_version: VersionOut | None = None
     base_url: str = ""
@@ -128,7 +132,10 @@ async def _get_active_version(db: AsyncSession, agent_id: UUID) -> AgentVersion 
     """Get the currently active published version for an agent."""
     result = await db.execute(
         select(AgentVersion)
-        .where(AgentVersion.agent_id == agent_id, AgentVersion.is_active)
+        .join(Agent, Agent.id == AgentVersion.agent_id)
+        .join(Tenant, Tenant.id == Agent.tenant_id)
+        .where(AgentVersion.agent_id == agent_id, AgentVersion.is_active, Agent.is_active,
+               Tenant.is_active, Tenant.agent_api_enabled)
         .order_by(AgentVersion.published_at.desc())
         .limit(1)
     )
@@ -170,8 +177,8 @@ def _filter_tools_for_agent(
     """Filter tools based on the version config snapshot."""
     from agent_platform.tools.executor import visible_registry_tools
 
-    all_tools = visible_registry_tools(tool_executor, tenant_id)
     enabled_tools = config_snapshot.get("enabled_tools", [])
+    all_tools = visible_registry_tools(tool_executor, tenant_id, include_remote=bool(enabled_tools))
 
     if enabled_tools:
         enabled_set = set(enabled_tools)
@@ -226,7 +233,7 @@ async def list_versions(
 ) -> list[VersionOut]:
     """List all published versions of an agent (visible to the caller only)."""
     agent = await _load_agent_with_relations(db, agent_id, user)
-    if not agent:
+    if not agent or agent.tenant_id != user.tenant_id:
         raise HTTPException(status_code=404, detail="Agent not found")
 
     result = await db.execute(
@@ -252,7 +259,7 @@ async def list_versions(
 async def publish_version(
     agent_id: UUID,
     req: PublishVersionRequest,
-    user: AdminUser,
+    user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> VersionOut:
     """Publish a new version of an agent (admin/owner only).
@@ -264,9 +271,15 @@ async def publish_version(
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
 
-    # Check ownership or admin
-    if agent.created_by != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="No permission to publish this agent")
+    from agent_platform.interface.routes.agents import validate_publication
+
+    await require_management(db, agent, user)
+    if not await db.scalar(select(Tenant.agent_api_enabled).where(Tenant.id == agent.tenant_id).with_for_update(read=True)):
+        raise HTTPException(403, "当前租户已关闭智能体 API")
+    if not await db.scalar(select(Agent.id).where(Agent.id == agent_id, Agent.is_active).with_for_update()):
+        raise HTTPException(409, "智能体已停用")
+    await validate_publication(db, user, agent)
+    audit(db, user.id, agent.tenant_id, "agent.publish", agent.id)
 
     # Generate version string
     version = req.version or str(uuid4())[:8]
@@ -321,7 +334,7 @@ async def get_api_doc(
 ) -> AgentApiDoc:
     """Get API documentation metadata for an agent."""
     agent = await _load_agent_with_relations(db, agent_id, user)
-    if not agent:
+    if not agent or agent.tenant_id != user.tenant_id:
         raise HTTPException(status_code=404, detail="Agent not found")
 
     # Get active version
@@ -340,7 +353,11 @@ async def get_api_doc(
     tool_count = len(agent.enabled_tools or [])
     skill_count = len(agent.skills) if agent.skills else 0
 
+    api_enabled = bool(await db.scalar(select(Tenant.agent_api_enabled).where(Tenant.id == agent.tenant_id)))
+    admin = agent.tenant_owned and await is_tenant_admin(db, user.id, agent.tenant_id)
     return AgentApiDoc(
+        can_publish=api_enabled and can_manage(agent, user.id, user.tenant_id, admin),
+        api_enabled=api_enabled,
         agent_id=str(agent_id),
         agent_name=agent.name,
         agent_description=agent.description,
@@ -377,7 +394,7 @@ async def execute_agent(
         raise
     except Exception as e:
         logger.error("execute_agent_unhandled_error", error=str(e), exc_info=True)
-        raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {e}") from e
+        raise HTTPException(status_code=500, detail="智能体执行失败，请稍后重试") from e
 
 
 async def _execute_agent_inner(
@@ -390,6 +407,14 @@ async def _execute_agent_inner(
     """Inner implementation of execute_agent."""
     tool_executor: ToolExecutor = request.app.state.tool_executor
 
+    # Load agent with relations
+    agent = await _load_agent_with_relations(db, agent_id, user)
+    if not agent:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": 40401, "message": "Agent 不存在"},
+        )
+
     # Check for published version
     active_version = await _get_active_version(db, agent_id)
     if not active_version:
@@ -399,14 +424,6 @@ async def _execute_agent_inner(
         )
 
     config_snapshot = active_version.config_snapshot
-
-    # Load agent with relations
-    agent = await _load_agent_with_relations(db, agent_id, user)
-    if not agent:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": 40401, "message": "Agent 不存在"},
-        )
 
     # Get or create session
     session = None
@@ -424,12 +441,14 @@ async def _execute_agent_inner(
                 raise HTTPException(403, "本地浏览器私密会话仅支持 Web 聊天")
             if session is None:
                 raise HTTPException(status_code=404, detail="Session not found for this agent")
+            if session.tenant_id and session.tenant_id != agent.tenant_id:
+                raise HTTPException(403, "会话与执行租户不一致")
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Invalid session_rid") from exc
 
     if not session:
         session = Session(
-            user_id=user.id,
+            tenant_id=agent.tenant_id, user_id=user.id,
             agent_id=agent_id,
             title=req.user_input[:100],
             source="api",
@@ -441,13 +460,14 @@ async def _execute_agent_inner(
     history, _ = await execution.load_history(db, session.id)
 
     # Build system prompt
-    if tool_executor.mcp_manager:
-        await tool_executor.mcp_manager.ensure_tools_fresh(
-            {str(sid) for sid in config_snapshot.get("mcp_server_ids", [])}
+    with bind_execution_scope(user.id, agent.tenant_id, agent_id=agent.id):
+        if tool_executor.mcp_manager:
+            await tool_executor.mcp_manager.ensure_tools_fresh(
+                {str(sid) for sid in config_snapshot.get("mcp_server_ids", [])}
+            )
+        tools_list, tools_schema = _filter_tools_for_agent(
+            tool_executor, config_snapshot, agent.tenant_id,
         )
-    tools_list, tools_schema = _filter_tools_for_agent(
-        tool_executor, config_snapshot, agent.tenant_id,
-    )
 
     system_prompt = await execution.build_prompt(
         db, req.user_input, tools_list, agent=agent, prompt_config=config_snapshot,
@@ -455,7 +475,7 @@ async def _execute_agent_inner(
 
     # Resolve workspace (default workspace for user)
     from agent_platform.workspaces.service import WorkspaceService
-    workspace = await WorkspaceService.get_or_create_default(db=db, user_id=user.id)
+    workspace = await WorkspaceService.get_or_create_default(db=db, user_id=user.id, tenant_id=agent.tenant_id)
     workspace_id = workspace.id
     workspace_slug = workspace.slug
 
@@ -563,7 +583,7 @@ async def create_external_session(
         )
 
     session = Session(
-        user_id=user.id,
+        tenant_id=agent.tenant_id, user_id=user.id,
         agent_id=agent_id,
         title=f"API Session ({req.session_type})",
         source="api",
@@ -643,13 +663,14 @@ async def sse_chat(
             history, _ = await execution.load_history(db_session, session_id)
 
             # Build tools and system prompt
-            if tool_executor.mcp_manager:
-                await tool_executor.mcp_manager.ensure_tools_fresh(
-                    {str(sid) for sid in config_snapshot.get("mcp_server_ids", [])}
+            with bind_execution_scope(user.id, agent.tenant_id, agent_id=agent.id):
+                if tool_executor.mcp_manager:
+                    await tool_executor.mcp_manager.ensure_tools_fresh(
+                        {str(sid) for sid in config_snapshot.get("mcp_server_ids", [])}
+                    )
+                tools_list, tools_schema = _filter_tools_for_agent(
+                    tool_executor, config_snapshot, execution.tenant_id,
                 )
-            tools_list, tools_schema = _filter_tools_for_agent(
-                tool_executor, config_snapshot, execution.tenant_id,
-            )
 
             system_prompt = await execution.build_prompt(
                 db_session, req.message, tools_list, agent=agent, prompt_config=config_snapshot,
@@ -657,7 +678,7 @@ async def sse_chat(
 
             # Resolve workspace (default workspace for user)
             from agent_platform.workspaces.service import WorkspaceService
-            workspace = await WorkspaceService.get_or_create_default(db=db_session, user_id=user.id)
+            workspace = await WorkspaceService.get_or_create_default(db=db_session, user_id=user.id, tenant_id=agent.tenant_id)
             workspace_id = workspace.id
             workspace_slug = workspace.slug
 

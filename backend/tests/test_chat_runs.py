@@ -2,7 +2,7 @@
 import asyncio
 import json
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -410,7 +410,7 @@ async def test_real_chat_route_disconnect_then_reconnect(factory, monkeypatch, l
     async with factory() as db:
         response = await chat.chat_stream(chat.ChatRequest(session_id=sid, message="write report"), request, user, db)
         assert not db.in_transaction()
-        chat.generate_session_title.assert_called_once_with("write report", user.tenant_id)
+        chat.generate_session_title.assert_called_once_with("write report", user.tenant_id, user.id)
     await asyncio.wait_for(ready.wait(), 2)
     # Closing the actual response iterator must not propagate cancellation to AgentLoop.
     assert json.loads((await anext(response.body_iterator))[6:])["type"] == "run"
@@ -516,12 +516,13 @@ async def test_session_history_recovers_legacy_action_order_without_rewriting_me
     from agent_platform.db.models import Tenant, TenantMembership, User
     from agent_platform.interface.routes.sessions import get_session
     run = await reserve(factory)
-    # History reads now validate the existing session's execution owner.
-    tenant_id = uuid4()
+    # Recover the tenant that was pinned when this run was admitted.
+    tenant_id = UUID(run.request["_execution_tenant_id"])
     async with factory.kw["bind"].begin() as connection:
         for model in (Tenant, User, TenantMembership):
             await connection.run_sync(model.__table__.create)
     async with factory() as db:
+        (await db.get(Session, run.session_id)).tenant_id = tenant_id
         db.add_all([
             Tenant(id=tenant_id, name="test", slug="test"),
             User(id=run.user_id, tenant_id=tenant_id, username="test", email="test@example.test", password_hash="unused"),
@@ -735,14 +736,13 @@ async def test_delete_command_does_not_recreate_messages_in_current_session(fact
     from agent_platform.interface.routes import chat
 
     uid, sid = uuid4(), uuid4()
-    monkeypatch.setattr(session_access, "authorize_session", AsyncMock())
-    monkeypatch.setattr(chat, "require_execution_user", AsyncMock())
     user = SimpleNamespace(id=uid, tenant_id=uuid4(), role="user")
+    monkeypatch.setattr(session_access, "authorize_session", AsyncMock(return_value=user.tenant_id))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
     async with factory.kw["bind"].begin() as connection:
         await connection.run_sync(ChannelSessionMapping.__table__.create)
     async with factory(autoflush=False) as db:
-        db.add(Session(id=sid, user_id=uid))
+        db.add(Session(id=sid, user_id=uid, tenant_id=user.tenant_id))
         await db.commit()
         stream = await chat._handle_command_stream(chat.ChatRequest(session_id=sid, message=f"/delete {sid}"),
                                                    request, user, db)

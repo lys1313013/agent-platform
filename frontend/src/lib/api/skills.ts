@@ -4,6 +4,10 @@ import { request, uploadForm, downloadBlob } from './transport';
 // ---- Skills ----
 
 export const skillsApi = {
+  archive() {
+    return request<Pick<Skill, 'id' | 'name' | 'version' | 'updated_at'>[]>('/skills/archive');
+  },
+
   list(params?: { category?: string; is_active?: boolean; limit?: number; offset?: number }) {
     const searchParams = new URLSearchParams();
     if (params?.category) searchParams.set('category', params.category);
