@@ -10,7 +10,7 @@
 
 | 项 | 结论 |
 |---|---|
-| 面向对象 | 已注册平台用户（role=user），租户内门户 |
+| 面向对象 | 当前租户的所有有效成员，包括租户管理员和拥有成员资格的超级管理员 |
 | 鉴权 | 复用现有 JWT 双 token 体系，无改动 |
 | 对外访客/匿名访问 | **本期不做**，作为后续扩展预留（见第八节） |
 
@@ -29,13 +29,13 @@
   - `/portal` — agent 列表（门户首页）
   - `/portal/agents/:agentId/chat[/:sessionId]` — 对话页
 - 无管理端侧边菜单（仪表盘/模型/系统配置/租户/用户等一律不出现）
-- 顶栏仅保留：平台标识、用户信息（用户名、退出登录）
-- 登录后按角色分流：role=user 默认进 `/portal`，admin/superadmin 维持现状进 `/agents`
+- 顶栏提供平台标识、聊天室、我的技能、租户切换和账户菜单。通过「个人工作台」进入智能体制作与管理页 `/agents`，点击工作台左上角的平台标识可返回首页。
+- 登录、注册或访问 `/` 后，有效租户成员默认进入 `/portal`。当前租户不可用时，超级管理员进入 `/tenants`，其他用户保留租户切换入口。
 
 ### 3.2 Agent 列表页
 
 - 卡片式展示当前用户可用 agent：图标、名称、描述、`welcome_message`
-- 数据源：现有 `GET /api/agents`（`_agent_visible_to` 已做 tenant/private 过滤，直接复用）
+- 数据源为 `GET /api/portal/agents`，仅展示当前租户内本人可见且已启用的智能体。
 - **不展示**：模型 Tag、工具数量、迭代次数等管理端信息
 - 遵循前端 Loading 规范：首屏 Spin → 空态 Empty → 卡片列表，Header 常驻
 
@@ -100,7 +100,7 @@
 
 ## 七、验收标准
 
-1. role=user 登录后落在 `/portal`，能看到本租户可见 agent 卡片列表，点击进入对话
+1. 有效租户成员登录后进入 `/portal`，能看到本租户可用的智能体卡片，点击进入门户对话
 2. 对话全流程可用：流式输出、工具调用展示、委派展示、五种确认卡片可交互、图片上传、编辑重发、消息排队
 3. 门户中通过接口/页面均无法获取 agent 的 system prompt 与工具配置
 4. 会话管理（新建/重命名/删除/置顶/归档/搜索）在门户可用，且只能看到自己的会话
@@ -123,7 +123,7 @@
 - `hooks/useChatStream.ts`：SSE 事件处理公共 hook（含 command_result / delegation_* / confirmation_* / closed），`beginTurn / interrupt / handleEvent` API；管理端扩展点（petStore、uiAction）经 `onEvent` 前置钩子注入；回放流通过 `beginTurn(sid, { flushOnDone: false })` 禁止队列 flush。`AgentChatPage`（含渠道重连）与 `ChatPage` 均已切换，事件 switch 从三份收敛为一份
 - `components/layout/PortalLayout.tsx`：仅顶栏（品牌/租户切换/用户菜单），不挂载 PetWidget / VirtualCursor / uiActions runner
 - `pages/portal/PortalAgentListPage.tsx`：agent 卡片列表；`pages/portal/PortalChatPage.tsx`：纯净对话页
-- `App.tsx`：`/portal` 路由分支；`HomeRedirect` 按角色分流（role=user → `/portal`，admin/superadmin → `/agents`）
+- `App.tsx` 的 `HomeRedirect` 在加载管理端布局前判断租户成员资格，有效成员直接进入 `/portal`。
 - 组件改造（新增 `portal` prop，管理端默认行为不变）：
   - `ChatInput`：隐藏斜杠命令、workspace 选择器、工作区文件上传（非图片附件提示「仅支持图片附件」），保留图片附件与 starter prompts。**偏离原方案**：未以 simple 模式为底子——simple 会连图片上传和 starter 提示一起隐藏，不满足门户需求
   - `SessionSidebar`：会话列表过滤 `source=chat`、隐藏 workspace 入口与来源标签、导航走 `/portal` 路径

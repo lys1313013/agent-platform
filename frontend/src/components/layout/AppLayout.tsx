@@ -2,7 +2,7 @@ import { tenantSwitched } from '@/lib/auth';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { confirmDiscardChanges, clearUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import {
   LogoutOutlined,
@@ -239,9 +239,7 @@ export default function AppLayout() {
     return item.children?.some((child) => isPathActive(child.path ?? '', child.exact)) ?? false;
   };
 
-  const platformPage = isSuperAdmin && (
-    location.pathname === '/' || navGroups.some(group => group.key === 'system' && group.items.some(isItemActive))
-  );
+  const platformPage = isSuperAdmin && navGroups.some(group => group.key === 'system' && group.items.some(isItemActive));
   const activeGroupKey =
     navGroups.find((group) => group.items.some(isItemActive))?.key ?? navGroups[0]?.key ?? '';
 
@@ -509,8 +507,10 @@ export default function AppLayout() {
       <header className="flex h-14 flex-shrink-0 items-center justify-between bg-muted px-3 sm:px-5 dark:bg-card">
         <div className="flex min-w-0 items-center gap-2.5">
           {isMobile && <button aria-label="打开导航" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(true)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-muted"><MenuUnfoldOutlined /></button>}
-          <BrandLogo className="h-6 w-6" />
-          <h1 className="truncate text-sm font-bold tracking-tight text-foreground">智能体平台</h1>
+          <Link to="/" title="返回首页" className="flex min-w-0 items-center gap-2.5">
+            <BrandLogo className="h-6 w-6 shrink-0" />
+            <h1 className="truncate text-sm font-bold tracking-tight text-foreground">智能体平台</h1>
+          </Link>
         </div>
 
         <div className="flex items-center gap-2">

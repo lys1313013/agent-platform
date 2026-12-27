@@ -78,7 +78,11 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
 
 function HomeRedirect() {
   const { role, tenantRole } = useAuthStore();
-  return <Navigate to={!tenantRole && role === 'superadmin' ? '/tenants' : '/agents'} replace />;
+  if (tenantRole) return <Navigate to="/portal" replace />;
+  if (role === 'superadmin') return <Navigate to="/tenants" replace />;
+
+  // 当前租户不可用时，保留租户切换入口，不请求门户数据。
+  return <AppLayout />;
 }
 
 export default function App() {
@@ -103,6 +107,7 @@ export default function App() {
         }
       />
 
+      <Route path="/" element={<ProtectedRoute><HomeRedirect /></ProtectedRoute>} />
       <Route path="/skills/:skillId" element={<ProtectedRoute><SkillDetailPage /></ProtectedRoute>} />
 
       {/* Protected routes */}
@@ -113,7 +118,6 @@ export default function App() {
           </ProtectedRoute>
         }
       >
-        <Route path="/" element={<HomeRedirect />} />
         <Route path="/agents" element={<AgentsPage />} />
         <Route path="/agents/:agentId/chat" element={<AgentChatPage />} />
         <Route path="/agents/:agentId/chat/:sessionId" element={<AgentChatPage />} />

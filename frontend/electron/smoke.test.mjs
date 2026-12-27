@@ -131,7 +131,10 @@ test('the installed shell supports same-origin login, navigation, and chat compl
       return res.end(JSON.stringify({ access_token: token, refresh_token: 'fixture-refresh' }));
     }
     if (req.url === '/api/settings/profile') {
-      return res.end(JSON.stringify({ username: 'desktop-test', tenant_id: 'desktop-tenant', tenant_name: 'Test' }));
+      return res.end(JSON.stringify({
+        username: 'desktop-test', tenant_id: 'desktop-tenant', tenant_name: 'Test',
+        platform_role: 'user', tenant_role: 'member', permissions: ['resources.own', 'resources.use', 'usage.personal'],
+      }));
     }
     if (req.url === '/api/portal/agents') {
       portalHeaders = req.headers;
@@ -191,6 +194,10 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     assert.deepEqual(login, {
       origin: backendOrigin, body: { username_or_email: 'desktop-test', password: 'fixture-password' },
     });
+    assert.equal(await page.getByRole('button', { name: '添加智能体' }).count(), 0);
+    await page.getByRole('button', { name: /桌面测试智能体/ }).click();
+    await page.waitForURL(`${backendOrigin}/portal/agents/${agent.id}/chat`);
+    await page.getByPlaceholder('输入你的问题，或分享一个想法…').waitFor();
 
     // Exercise the real renderer and main process, independent of the host OS notification settings.
     await app.evaluate(({ ipcMain, Notification }) => {
@@ -204,6 +211,7 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     const clickNotification = () => app.evaluate(() => globalThis.chatNotifications.at(-1).emit('click'));
     const window = await app.browserWindow(page);
     await page.goto(chatUrl);
+    await app.evaluate(({ app }) => app.focus());
     await window.evaluate(window => window.focus());
 
     const composer = page.getByPlaceholder('输入你的问题，或分享一个想法…');
