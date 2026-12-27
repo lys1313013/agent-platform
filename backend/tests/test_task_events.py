@@ -43,7 +43,7 @@ async def test_failed_pubsub_is_closed_before_reconnect(monkeypatch: pytest.Monk
     """A broken subscription must return its dedicated connection to the pool."""
     client = _FakeRedis()
 
-    monkeypatch.setattr(task_events.aioredis.Redis, "from_url", lambda *args, **kwargs: client)
+    monkeypatch.setattr(task_events.redis_async.Redis, "from_url", lambda *args, **kwargs: client)
 
     async def stop_after_retries(_delay: float) -> None:
         # sleep 位于两轮订阅之间；到这里时本轮连接必须已经归还。

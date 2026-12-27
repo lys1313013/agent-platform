@@ -294,10 +294,10 @@ class SandboxManager:
         labels = container.labels
         return Sandbox(
             container_id=container.id,
-            user_id=labels["aio.user_id"],
-            session_id=labels.get("aio.session_id", ""),
-            workspace_id=labels["aio.workspace_id"],
-            workspace_slug=labels["aio.workspace_slug"],
+            user_id=labels["agent-platform.user_id"],
+            session_id=labels.get("agent-platform.session_id", ""),
+            workspace_id=labels["agent-platform.workspace_id"],
+            workspace_slug=labels["agent-platform.workspace_slug"],
             created_at=datetime.fromisoformat(container.attrs["Created"].replace("Z", "+00:00")),
         )
 
@@ -308,9 +308,9 @@ class SandboxManager:
             all=True,
             filters={
                 "label": [
-                    f"aio.namespace={self._namespace}",
-                    f"aio.user_id={user_id}",
-                    "aio.ephemeral=true",
+                    f"agent-platform.namespace={self._namespace}",
+                    f"agent-platform.user_id={user_id}",
+                    "agent-platform.ephemeral=true",
                 ]
             },
         )
@@ -332,12 +332,12 @@ class SandboxManager:
             container = running[0]
             if (
                 container.status != "running"
-                or container.labels.get("aio.config") != self._fingerprint()
+                or container.labels.get("agent-platform.config") != self._fingerprint()
             ):
                 raise RuntimeError(
                     "Existing sandbox is not ready or its configuration changed; preserved for recovery"
                 )
-            if not container.labels.get("aio.workspace_slug"):
+            if not container.labels.get("agent-platform.workspace_slug"):
                 raise RuntimeError(
                     "Existing sandbox lacks workspace metadata; preserved for recovery"
                 )
@@ -384,10 +384,10 @@ class SandboxManager:
                 # alongside one that may contain unsynchronized user files.
                 legacy = await self._docker_call(
                     self._client.containers.list,
-                    filters={"label": [f"aio.user_id={user_id}", "aio.ephemeral=true"]},
+                    filters={"label": [f"agent-platform.user_id={user_id}", "agent-platform.ephemeral=true"]},
                 )
                 if any(
-                    not c.labels.get("aio.namespace")
+                    not c.labels.get("agent-platform.namespace")
                     and c.labels.get("com.docker.compose.project") == self._namespace
                     for c in legacy
                 ):
@@ -426,7 +426,7 @@ class SandboxManager:
                     raise RuntimeError(
                         "Sandbox is no longer running; obtain a new sandbox before executing"
                     )
-                cancel_path = f"/tmp/.aio-command-{uuid4().hex}.cancel"
+                cancel_path = f"/tmp/.agent-platform-command-{uuid4().hex}.cancel"
                 duration = settings.sandbox.command_timeout if timeout is None else timeout
                 task = asyncio.create_task(asyncio.to_thread(
                     _run_docker_command, self._client.api, container.id, command, duration, cancel_path, cleanup_file,
@@ -693,9 +693,9 @@ class SandboxManager:
         containers = await self._docker_call(
             self._client.containers.list,
             all=True,
-            filters={"label": [f"aio.namespace={self._namespace}", "aio.ephemeral=true"]},
+            filters={"label": [f"agent-platform.namespace={self._namespace}", "agent-platform.ephemeral=true"]},
         )
-        for user_id in {c.labels.get("aio.user_id") for c in containers} - {None, ""}:
+        for user_id in {c.labels.get("agent-platform.user_id") for c in containers} - {None, ""}:
             try:
                 async with self._user_lock(user_id, wait=False) as acquired:
                     if not acquired:
@@ -737,13 +737,13 @@ class SandboxManager:
     ) -> Sandbox:
         """Create a new sandbox container with tmpfs /workspace (no Docker volumes)."""
         labels = {
-            "aio.namespace": self._namespace,
-            "aio.config": self._fingerprint(),
-            "aio.user_id": user_id,
-            "aio.session_id": session_id,
-            "aio.workspace_id": workspace_id,
-            "aio.workspace_slug": workspace_slug,
-            "aio.ephemeral": "true",
+            "agent-platform.namespace": self._namespace,
+            "agent-platform.config": self._fingerprint(),
+            "agent-platform.user_id": user_id,
+            "agent-platform.session_id": session_id,
+            "agent-platform.workspace_id": workspace_id,
+            "agent-platform.workspace_slug": workspace_slug,
+            "agent-platform.ephemeral": "true",
         }
         create_task = asyncio.create_task(asyncio.to_thread(
             self._client.containers.create, settings.sandbox.image, "sleep infinity",

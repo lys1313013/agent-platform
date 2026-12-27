@@ -9,10 +9,10 @@ from tests import conftest
 
 @pytest.mark.parametrize("url", [
     "postgresql+asyncpg://user:password@localhost:5435/agent_platform",
-    "postgresql+asyncpg://user:password@example.com/aio_test",
+    "postgresql+asyncpg://user:password@example.com/agent_platform_test",
     "postgresql+asyncpg://user:password@localhost/postgres",
-    "postgresql+asyncpg://user:password@localhost/aio_test?host=example.com",
-    "sqlite+aiosqlite:///aio_test",
+    "postgresql+asyncpg://user:password@localhost/agent_platform_test?host=example.com",
+    "sqlite+aiosqlite:///agent_platform_test",
 ])
 def test_rejects_unsafe_database_targets(url):
     with pytest.raises(RuntimeError, match="TEST_DATABASE_URL"):
@@ -21,7 +21,7 @@ def test_rejects_unsafe_database_targets(url):
 
 @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
 def test_accepts_explicit_loopback_test_database(host):
-    conftest._guard_test_db(f"postgresql+asyncpg://test:test@{host}/aio_test")
+    conftest._guard_test_db(f"postgresql+asyncpg://test:test@{host}/agent_platform_test")
 
 
 def test_business_database_url_is_never_a_fallback(monkeypatch):

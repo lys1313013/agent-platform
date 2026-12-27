@@ -175,9 +175,9 @@ def create_app() -> FastAPI:
             db_ok = False
         redis_ok = False
         try:
-            import redis.asyncio as aioredis
+            import redis.asyncio as redis_async
 
-            client = aioredis.Redis.from_url(
+            client = redis_async.Redis.from_url(
                 settings.redis.url, socket_connect_timeout=1.0, socket_timeout=1.0,
             )
             try:
@@ -203,7 +203,7 @@ app = create_app()
 
 # 环境变量名:reload 父进程 pid,由 run() 在 spawn 子进程前写入,
 # 子进程靠它探测父进程是否还活着(见 _start_supervisor_watchdog)。
-_SUPERVISOR_PID_ENV = "AIO_SUPERVISOR_PID"
+_SUPERVISOR_PID_ENV = "AGENT_PLATFORM_SUPERVISOR_PID"
 
 
 def _start_supervisor_watchdog() -> None:

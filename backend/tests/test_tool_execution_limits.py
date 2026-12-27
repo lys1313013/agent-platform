@@ -11,8 +11,8 @@ from agent_platform.tools.executor import ToolExecutor
 from agent_platform.tools.registry import Tool, ToolRegistry
 
 FILE_INFO_PROBE = (
-    "12\n---AIO-META---\ntext/plain\n---AIO-META---\nus-ascii\n---AIO-META---\n2\n"
-    "---AIO-META---\nhello\nworld\n"
+    "12\n---AGENT-PLATFORM-META---\ntext/plain\n---AGENT-PLATFORM-META---\nus-ascii\n---AGENT-PLATFORM-META---\n2\n"
+    "---AGENT-PLATFORM-META---\nhello\nworld\n"
 )
 
 
@@ -64,7 +64,7 @@ async def test_file_info_cache_is_invalidated_by_writes():
     async def execute(_sandbox, command, timeout=None):
         calls.append(command)
         if command.startswith("if [ -e "):
-            return SimpleNamespace(stdout="__AIO_EXISTING__\n", stderr="", exit_code=0)
+            return SimpleNamespace(stdout="__AGENT_PLATFORM_EXISTING__\n", stderr="", exit_code=0)
         return SimpleNamespace(stdout=FILE_INFO_PROBE, stderr="", exit_code=0)
 
     executor = make_executor([

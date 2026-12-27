@@ -6,7 +6,7 @@ from agent_platform.core.credentials import decrypt_secret, encrypt_secret
 def test_encrypt_roundtrip():
     ciphertext = encrypt_secret("super-secret")
     assert ciphertext is not None
-    assert ciphertext.startswith("enc:v1:")
+    assert ciphertext.startswith("enc:v2:")
     assert ciphertext != "super-secret"
     assert decrypt_secret(ciphertext) == "super-secret"
 
@@ -18,6 +18,7 @@ def test_encrypt_is_idempotent_for_ciphertext():
 
 def test_legacy_plaintext_stays_readable():
     assert decrypt_secret("plain-legacy-value") == "plain-legacy-value"
+    assert decrypt_secret(encrypt_secret("enc:value")) == "enc:value"
 
 
 def test_empty_values_pass_through():
@@ -44,8 +45,13 @@ def test_unreadable_remote_ciphertext_is_rejected():
 
     from agent_platform.core.credentials import decrypt_fields
 
-    with pytest.raises(ValueError, match="cannot be decrypted"):
-        decrypt_fields({"token": "enc:v1:invalid"})
+    for value in ("enc:v1:invalid", "enc:v2:invalid"):
+        with pytest.raises(ValueError, match="cannot be decrypted"):
+            decrypt_fields({"token": value})
+        with pytest.raises(ValueError, match="cannot be decrypted"):
+            decrypt_secret(value)
+        with pytest.raises(ValueError, match="cannot be decrypted"):
+            encrypt_secret(value)
 
 
 def test_web_overlay_decrypts_only_db_backed_secrets():

@@ -9,7 +9,7 @@ touch "$XAUTHORITY"
 xauth add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(python -c 'import secrets; print(secrets.token_hex(16))')"
 # TigerVNC requires an RFB endpoint while initializing the X display.
 # Bind a private Unix socket and remove its path before starting Chromium.
-display_socket=/tmp/aio-display.rfb
+display_socket=/tmp/agent-platform-display.rfb
 Xtigervnc "$DISPLAY" -auth "$XAUTHORITY" -geometry 1280x800 -depth 24 -nolisten tcp \
     -rfbport -1 -rfbunixpath "$display_socket" -SecurityTypes None \
     -AcceptKeyEvents=0 -AcceptPointerEvents=0 -AcceptSetDesktopSize=0 -AcceptCutText=0 -SendCutText=0 &

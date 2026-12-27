@@ -16,9 +16,9 @@ from docker.errors import APIError
 from agent_platform.sandbox_docker_client import UnixSandboxClient
 from agent_platform.sandbox_policy import SandboxSettings, container_options
 
-SOCKET = "/run/aio-sandbox/control.sock"
-LABELS = {"aio.namespace", "aio.config", "aio.user_id", "aio.session_id", "aio.workspace_id",
-          "aio.workspace_slug", "aio.ephemeral"}
+SOCKET = "/run/agent-platform-sandbox/control.sock"
+LABELS = {"agent-platform.namespace", "agent-platform.config", "agent-platform.user_id", "agent-platform.session_id", "agent-platform.workspace_id",
+          "agent-platform.workspace_slug", "agent-platform.ephemeral"}
 HEX_ID = r"[a-f0-9]{64}"
 MAX_BODY = 4 * 1024 * 1024
 
@@ -34,10 +34,10 @@ class Broker(socketserver.ThreadingUnixStreamServer):
     def owned(self, container_id, *, inspect_only=False):
         container = self.daemon.containers.get(container_id)
         labels = container.labels
-        if labels.get("aio.ephemeral") == "true":
-            if labels.get("aio.namespace") == self.config.namespace:
+        if labels.get("agent-platform.ephemeral") == "true":
+            if labels.get("agent-platform.namespace") == self.config.namespace:
                 return container
-            if inspect_only and not labels.get("aio.namespace") and (
+            if inspect_only and not labels.get("agent-platform.namespace") and (
                 labels.get("com.docker.compose.project") == self.config.namespace
             ):
                 return container
@@ -98,12 +98,12 @@ class Handler(BaseHTTPRequestHandler):
             requested = json.loads(args.get("filters", ["{}"])[0]).get("label", [])
             if not isinstance(requested, list) or not all(isinstance(label, str) for label in requested):
                 raise ValueError("Invalid label selectors")
-            scope = f"aio.namespace={config.namespace}"
+            scope = f"agent-platform.namespace={config.namespace}"
             if scope not in requested:
                 # SandboxManager's legacy lookup only inspects containers bearing
                 # this deployment's compose-project label.
                 scope = f"com.docker.compose.project={config.namespace}"
-            filters = {"label": [*requested, scope, "aio.ephemeral=true"]}
+            filters = {"label": [*requested, scope, "agent-platform.ephemeral=true"]}
             rows = daemon.api.containers(all=args.get("all") == ["1"], filters=filters)
             return self.reply(200, [{"Id": row["Id"]} for row in rows])
         if method == "POST" and path == "/containers/create":
@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
                 isinstance(value, str) and len(value) <= 512 for value in labels.values()
             ):
                 raise ValueError("Invalid sandbox labels")
-            if labels["aio.namespace"] != config.namespace or labels["aio.ephemeral"] != "true":
+            if labels["agent-platform.namespace"] != config.namespace or labels["agent-platform.ephemeral"] != "true":
                 raise PermissionError()
             # Image, command, name, mounts, user, network and limits are all broker-owned.
             instance = daemon.containers.create(

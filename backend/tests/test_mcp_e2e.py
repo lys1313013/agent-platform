@@ -174,7 +174,7 @@ class TestMCPAdapterAndManager:
         """A stale session ("Session terminated") must trigger an automatic
         reconnect + retry instead of failing every call.
 
-        This pins down the aiolife outage: the streamable-http server recycled
+        This pins down the MCP session outage: the streamable-http server recycled
         the session, so every call kept hitting the same dead session. After
         this fix the first failure re-establishes the connection and the retry
         succeeds.

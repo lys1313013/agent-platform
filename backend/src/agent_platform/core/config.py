@@ -158,7 +158,7 @@ class StorageSettings(BaseSettings):
     secret_key: str = Field(default="", description="MinIO secret key (required)", min_length=1)
     bucket: str = Field(default="skills", description="Bucket name for skill zip storage (legacy)")
     workspace_bucket: str = Field(
-        default="aio-agent-platform", description="Unified bucket for all storage (workspaces, skills, exports)"
+        default="agent-platform", description="Unified bucket for all storage (workspaces, skills, exports)"
     )
     secure: bool = Field(default=False, description="Use HTTPS")
     sync_interval_seconds: int = Field(default=300, ge=60, le=3600, description="Periodic sync interval")

@@ -14,4 +14,4 @@ services:
 networks:
   cloud-browser-control:
     external: true
-    name: ${CLOUD_BROWSER_CONTROL_NETWORK:-aio-cloud-browser-control}
+    name: ${CLOUD_BROWSER_CONTROL_NETWORK:-agent-platform-cloud-browser-control}

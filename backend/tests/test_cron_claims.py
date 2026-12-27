@@ -72,7 +72,7 @@ async def test_competing_instances_late_arrival_and_next_occurrence(claims_pair)
     assert not await second.claim(job_id, now)
     assert await second.claim(job_id, now + timedelta(microseconds=1))
     assert await second.claim(str(uuid4()), now)
-    keys = await first._client.keys("aio:cron:claim:*")
+    keys = await first._client.keys("agent-platform:cron:claim:*")
     assert len(keys) == 3
     ttls = [await first._client.ttl(key) for key in keys]
     assert all(0 < ttl <= CLAIM_TTL_SECONDS for ttl in ttls)

@@ -183,9 +183,9 @@ def inspect_sandbox(manager, user_id: str) -> dict:
             return {**result, "status": "not_created"}
         labels = container.labels
         if (
-            labels.get("aio.user_id") != user_id
-            or labels.get("aio.namespace") != manager._namespace
-            or labels.get("aio.ephemeral") != "true"
+            labels.get("agent-platform.user_id") != user_id
+            or labels.get("agent-platform.namespace") != manager._namespace
+            or labels.get("agent-platform.ephemeral") != "true"
         ):
             return {**result, "status": "unknown", "reason": "沙箱归属标记不匹配"}
         return {

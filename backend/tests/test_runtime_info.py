@@ -184,7 +184,7 @@ def test_sandbox_probe_only_inspects_current_user(monkeypatch, state):
     manager = SimpleNamespace(_name=lambda uid: f"sandbox-{uid}", _namespace="deployment")
     container = SimpleNamespace(
         id="1234567890abcdef", status=state,
-        labels={"aio.user_id": user, "aio.namespace": "deployment", "aio.ephemeral": "true"},
+        labels={"agent-platform.user_id": user, "agent-platform.namespace": "deployment", "agent-platform.ephemeral": "true"},
         attrs={"Config": {"Image": "sandbox:test"}},
     )
     client = Mock()
@@ -193,7 +193,7 @@ def test_sandbox_probe_only_inspects_current_user(monkeypatch, state):
     if state == "missing":
         client.containers.get.side_effect = NotFound("missing")
     elif state == "foreign":
-        container.labels["aio.user_id"] = "someone-else"
+        container.labels["agent-platform.user_id"] = "someone-else"
     connect = Mock(return_value=client)
     monkeypatch.setattr(runtime_info.docker, "from_env", connect)
     result = runtime_info.inspect_sandbox(manager, user)

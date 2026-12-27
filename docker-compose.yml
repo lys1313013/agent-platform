@@ -35,9 +35,9 @@ services:
       SANDBOX_NETWORK_DISABLED: ${SANDBOX_NETWORK_DISABLED:-true}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - sandbox-control:/run/aio-sandbox
+      - sandbox-control:/run/agent-platform-sandbox
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--unix-socket", "/run/aio-sandbox/control.sock", "http://localhost/version"]
+      test: ["CMD", "curl", "--fail", "--unix-socket", "/run/agent-platform-sandbox/control.sock", "http://localhost/version"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -48,7 +48,7 @@ services:
     restart: unless-stopped
     environment:
       <<: *sandbox-policy
-      SANDBOX_BROKER_SOCKET: /run/aio-sandbox/control.sock
+      SANDBOX_BROKER_SOCKET: /run/agent-platform-sandbox/control.sock
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
@@ -65,12 +65,13 @@ services:
       AGENT_TRUST_LEVEL: ${AGENT_TRUST_LEVEL:-ask_dangerous}
       AGENT_MEMORY_TOP_K: ${AGENT_MEMORY_TOP_K:-5}
       SANDBOX_SESSION_TTL: ${SANDBOX_SESSION_TTL:-3600}
-      SANDBOX_LOCK_DIR: /var/lib/aio-sandbox-locks
+      SANDBOX_LOCK_DIR: /var/lib/agent-platform-sandbox-locks
       SANDBOX_COMMAND_TIMEOUT: ${SANDBOX_COMMAND_TIMEOUT:-60}
       STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:?Set STORAGE_ENDPOINT in .env}
       STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:?Set STORAGE_ACCESS_KEY in .env}
       STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:?Set STORAGE_SECRET_KEY in .env}
       STORAGE_BUCKET: ${STORAGE_BUCKET:-skills}
+      STORAGE_WORKSPACE_BUCKET: ${STORAGE_WORKSPACE_BUCKET:-agent-platform}
       STORAGE_SECURE: ${STORAGE_SECURE:-false}
       HOST: 0.0.0.0
       PORT: 8100
@@ -82,8 +83,8 @@ services:
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://localhost:3000}
     volumes:
-      - sandbox-locks:/var/lib/aio-sandbox-locks
-      - sandbox-control:/run/aio-sandbox:ro
+      - sandbox-locks:/var/lib/agent-platform-sandbox-locks
+      - sandbox-control:/run/agent-platform-sandbox:ro
     depends_on:
       sandbox-image:
         condition: service_completed_successfully

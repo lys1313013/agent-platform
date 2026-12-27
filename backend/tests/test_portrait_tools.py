@@ -219,7 +219,7 @@ async def test_executor_reports_conflict_as_failure(data):
 
 @pytest.mark.parametrize("custom", [None, "Custom role"])
 def test_prompt_refresh_preserves_other_sections_and_arbitrary_markdown(custom):
-    old = OLD + '\n## User Context\n<!-- aio-user-portrait:end -->\n"quoted"'
+    old = OLD + '\n## User Context\n<!-- agent-platform-user-portrait:end -->\n"quoted"'
     prompt = build_system_prompt(agent_prompt=custom, user_portrait=old)
     refreshed = refresh_portrait_prompt(prompt, json.dumps({"action": "read", "portrait": "NEW FACT"}))
     assert refreshed == prompt.replace(format_portrait_section(old), format_portrait_section("NEW FACT"))

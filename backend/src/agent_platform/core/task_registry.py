@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from uuid import UUID
 
-import redis.asyncio as aioredis
+import redis.asyncio as redis_async
 import structlog
 
 from agent_platform.core.config import settings
@@ -23,8 +23,8 @@ logger = structlog.get_logger()
 
 TASK_TTL_SECONDS = 30 * 60
 LABEL_MAX_LEN = 30
-_KEY_PREFIX = "aio:pet_tasks:"
-_EVENT_CHANNEL = "aio:pet_task_events"
+_KEY_PREFIX = "agent-platform:pet_tasks:"
+_EVENT_CHANNEL = "agent-platform:pet_task_events"
 
 
 @dataclass
@@ -72,13 +72,13 @@ class RunningTask:
             return None
 
 
-_client: aioredis.Redis | None = None
+_client: redis_async.Redis | None = None
 
 
-def _redis() -> aioredis.Redis:
+def _redis() -> redis_async.Redis:
     global _client
     if _client is None:
-        _client = aioredis.Redis.from_url(settings.redis.url, decode_responses=True)
+        _client = redis_async.Redis.from_url(settings.redis.url, decode_responses=True)
     return _client
 
 

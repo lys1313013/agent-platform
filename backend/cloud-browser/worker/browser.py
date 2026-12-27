@@ -135,7 +135,7 @@ class Browser:
     async def start(self, stack):
         directory = os.getenv("CLOUD_BROWSER_PROFILE_DIR")
         if directory is None:
-            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="aio-chromium-"))
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-platform-chromium-"))
         playwright = await stack.enter_async_context(async_playwright())
         self.context = await playwright.chromium.launch_persistent_context(
             directory,

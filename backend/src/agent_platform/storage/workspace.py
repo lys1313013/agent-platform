@@ -31,8 +31,8 @@ from agent_platform.storage.client import ObjectInfo, ObjectStorage
 
 logger = structlog.get_logger()
 
-_DELETED = b"AIO workspace file deletion marker v1\n"
-_DELETED_TYPE = "application/vnd.aio.workspace-deleted"
+_DELETED = b"Agent Platform workspace file deletion marker v1\n"
+_DELETED_TYPE = "application/vnd.agent-platform.workspace-deleted"
 # Reads return base64 on stdout. 3 MiB expands to 4 MiB under the 8 MiB
 # capture cap. Writes carry base64 in one argv string; 72 KiB expands to
 # 96 KiB, leaving room under Linux's 128 KiB per-argument limit.

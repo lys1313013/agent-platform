@@ -5,7 +5,7 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: aio_agent_platform
+      POSTGRES_DB: ${POSTGRES_DB:-agent_platform}
       POSTGRES_USER: agent_user
       POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
     # 仅绑定本机回环：这些是内部服务，不应直接暴露到公网。
@@ -14,7 +14,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U agent_user -d aio_agent_platform"]
+      test: ["CMD-SHELL", "pg_isready -U agent_user -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -66,10 +66,10 @@ services:
 
 volumes:
   pgdata:
-    # Preserve the volume name used before the infrastructure project was split.
-    name: ${POSTGRES_VOLUME_NAME:-aio-agent-platform_pgdata}
+    # Existing deployments must select the correct data volumes before startup.
+    name: ${POSTGRES_VOLUME_NAME:-agent-platform-base_pgdata}
   minio_data:
-    name: ${MINIO_VOLUME_NAME:-aio-agent-platform_minio_data}
+    name: ${MINIO_VOLUME_NAME:-agent-platform-base_minio_data}
 
 networks:
   infra-network:

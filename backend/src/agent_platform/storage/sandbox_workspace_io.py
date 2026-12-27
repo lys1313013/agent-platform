@@ -111,7 +111,7 @@ def run():
                 raise
         elif action == "replace":
             # Stage on the target filesystem so rename is atomic.
-            temporary = ".aio-stage-" + uuid4().hex
+            temporary = ".agent-platform-stage-" + uuid4().hex
             fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
             try:
                 with os.fdopen(fd, "wb") as out, open(options[0], "rb") as source:

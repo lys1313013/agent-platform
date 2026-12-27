@@ -16,9 +16,9 @@ def test_scoped_broker_lifecycle():
     daemon = Mock()
     daemon.api._version = "1.48"
     settings = SandboxSettings(image="workspace:local", namespace="test-broker", network_disabled=True)
-    labels = {"aio.namespace": settings.namespace, "aio.config": "fingerprint", "aio.user_id": "user",
-              "aio.session_id": "session", "aio.workspace_id": "workspace", "aio.workspace_slug": "default",
-              "aio.ephemeral": "true"}
+    labels = {"agent-platform.namespace": settings.namespace, "agent-platform.config": "fingerprint", "agent-platform.user_id": "user",
+              "agent-platform.session_id": "session", "agent-platform.workspace_id": "workspace", "agent-platform.workspace_slug": "default",
+              "agent-platform.ephemeral": "true"}
     container = Mock(id=container_id, labels=labels, attrs={
         "Id": container_id, "Config": {"Labels": labels}, "State": {"Status": "running"},
     })
@@ -45,9 +45,9 @@ def test_scoped_broker_lifecycle():
                 assert spec["read_only"] and spec["user"] == "sandbox" and spec["mounts"] == []
                 assert spec["cap_drop"] == ["ALL"] and spec["network_disabled"]
                 instance.start()
-                items = client.containers.list(filters={"label": ["aio.namespace=test-broker"]})
+                items = client.containers.list(filters={"label": ["agent-platform.namespace=test-broker"]})
                 assert [item.id for item in items] == [container_id]
-                assert "aio.ephemeral=true" in daemon.api.containers.call_args.kwargs["filters"]["label"]
+                assert "agent-platform.ephemeral=true" in daemon.api.containers.call_args.kwargs["filters"]["label"]
                 result = instance.exec_run(["echo", "hello"], user="sandbox", demux=True)
                 assert result.output == (b"hello", b"diagnostic") and result.exit_code == 0
                 instance.stop()
@@ -63,12 +63,12 @@ def test_broker_restricts_control_to_its_own_ephemeral_containers():
     import pytest
 
     daemon = Mock()
-    daemon.containers.get.return_value.labels = {"aio.namespace": "other", "aio.ephemeral": "true"}
+    daemon.containers.get.return_value.labels = {"agent-platform.namespace": "other", "agent-platform.ephemeral": "true"}
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp, Broker(
         tmp + "/control.sock", daemon, SandboxSettings(namespace="ours"),
     ) as broker:
         with pytest.raises(PermissionError):
             broker.owned("outside")
-        daemon.containers.get.return_value.labels = {"aio.namespace": "ours", "aio.ephemeral": "false"}
+        daemon.containers.get.return_value.labels = {"agent-platform.namespace": "ours", "agent-platform.ephemeral": "false"}
         with pytest.raises(PermissionError):
             broker.owned("not-ephemeral")

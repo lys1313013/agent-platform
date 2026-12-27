@@ -1,46 +1,53 @@
 """At-rest encryption for third-party credentials.
 
-Legacy plaintext values are returned unchanged, so no migration is required:
-each credential is encrypted the next time it is written.
+Plaintext is encrypted on the next write. Versioned values must be decryptable
+before use. A namespace change requires an offline conversion.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import re
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from agent_platform.core.config import settings
 
-_PREFIX = "enc:v1:"
+_PREFIX = "enc:v2:"
+_VERSION = re.compile(r"enc:v[0-9]+:")
 
 
 def _fernet() -> Fernet:
     material = settings.credentials.key or settings.jwt.secret
-    key = hashlib.sha256(f"aio-credentials:{material}".encode()).digest()
+    key = hashlib.sha256(f"agent-platform-credentials:{material}".encode()).digest()
     return Fernet(base64.urlsafe_b64encode(key))
 
 
 def encrypt_secret(value: str | None) -> str | None:
-    if not value or value.startswith(_PREFIX):
+    if not value:
+        return value
+    if _VERSION.match(value):
+        decrypt_secret(value)
         return value
     return _PREFIX + _fernet().encrypt(value.encode()).decode()
 
 
 def decrypt_secret(value: str | None) -> str | None:
-    if not value or not value.startswith(_PREFIX):
+    if not value or not _VERSION.match(value):
         return value
+    if not value.startswith(_PREFIX):
+        raise ValueError("Credential cannot be decrypted: offline conversion required")
     try:
         return _fernet().decrypt(value[len(_PREFIX):].encode()).decode()
-    except InvalidToken:
-        return value
+    except InvalidToken as exc:
+        raise ValueError("Credential cannot be decrypted with the configured key") from exc
 
 
 def decrypt_tool_secret(value: str) -> str:
     """Legacy cleartext is valid. Unreadable ciphertext must never be sent upstream."""
     plain = decrypt_secret(value)
-    if plain is None or (value.startswith(_PREFIX) and plain == value):
+    if plain is None:
         raise ValueError("Tool credential cannot be decrypted with the configured key")
     return plain
 

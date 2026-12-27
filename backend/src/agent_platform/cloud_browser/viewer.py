@@ -30,7 +30,7 @@ from agent_platform.db.models import Agent, Session, Tenant, TenantMembership, U
 
 router = APIRouter(prefix="/api/cloud-browser")
 logger = logging.getLogger("uvicorn.error")
-_COOKIE = "aio_cloud_browser_stream"
+_COOKIE = "agent_platform_cloud_browser_stream"
 _TICKET_SECONDS = 20
 _CHECK_SECONDS = 1.0
 _CHECK_TIMEOUT = 2.0

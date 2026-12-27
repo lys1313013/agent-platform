@@ -801,7 +801,7 @@ class ToolExecutor:
             b64_content = base64.b64encode(content.encode()).decode()
             qp = self._qpath(path, ws_slug)
             cmd = (
-                f"if [ -e {qp} ]; then printf '__AIO_EXISTING__\\n'; fi; "
+                f"if [ -e {qp} ]; then printf '__AGENT_PLATFORM_EXISTING__\\n'; fi; "
                 f"mkdir -p $(dirname {qp}) && "
                 f"echo '{b64_content}' | base64 -d > {qp}"
             )
@@ -813,7 +813,7 @@ class ToolExecutor:
                 text=f"Written to {path}",
                 file_changes=[{
                     "action": (
-                        "modified" if "__AIO_EXISTING__" in result.stdout else "created"
+                        "modified" if "__AGENT_PLATFORM_EXISTING__" in result.stdout else "created"
                     ),
                     "workspace_id": str(ws_id),
                     "path": path,
@@ -1061,9 +1061,9 @@ print(json.dumps(files, ensure_ascii=False))
         qp = self._qpath(path, workspace_slug)
         result = await self.sandbox_mgr.execute(
             sandbox,
-            f"sed -n '{start},{end}p' {qp}; printf '\\n---AIO-LINES---\\n'; wc -l < {qp} 2>/dev/null || echo 0",
+            f"sed -n '{start},{end}p' {qp}; printf '\\n---AGENT-PLATFORM-LINES---\\n'; wc -l < {qp} 2>/dev/null || echo 0",
         )
-        body, marker, count_text = result.stdout.rpartition("\n---AIO-LINES---\n")
+        body, marker, count_text = result.stdout.rpartition("\n---AGENT-PLATFORM-LINES---\n")
         if not marker:
             body = result.stdout
         parts = []
@@ -1219,14 +1219,14 @@ if len(rows) > max_rows:
         qp = self._qpath(path, workspace_slug)
         probe = await self.sandbox_mgr.execute(
             sandbox,
-            f"stat -c%s {qp} 2>/dev/null || echo ''; printf '\\n---AIO-META---\\n'; "
-            f"file -b --mime-type {qp} 2>/dev/null || echo ''; printf '\\n---AIO-META---\\n'; "
-            f"file -b --mime-encoding {qp} 2>/dev/null || echo ''; printf '\\n---AIO-META---\\n'; "
-            f"wc -l < {qp} 2>/dev/null || echo 0; printf '\\n---AIO-META---\\n'; "
+            f"stat -c%s {qp} 2>/dev/null || echo ''; printf '\\n---AGENT-PLATFORM-META---\\n'; "
+            f"file -b --mime-type {qp} 2>/dev/null || echo ''; printf '\\n---AGENT-PLATFORM-META---\\n'; "
+            f"file -b --mime-encoding {qp} 2>/dev/null || echo ''; printf '\\n---AGENT-PLATFORM-META---\\n'; "
+            f"wc -l < {qp} 2>/dev/null || echo 0; printf '\\n---AGENT-PLATFORM-META---\\n'; "
             f"head -30 {qp} 2>/dev/null | cut -c1-2000",
         )
         raw_size, mime, encoding, line_count, preview = (
-            probe.stdout.split("\n---AIO-META---\n", 4) + [""] * 4
+            probe.stdout.split("\n---AGENT-PLATFORM-META---\n", 4) + [""] * 4
         )[:5]
 
         try:

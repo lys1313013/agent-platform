@@ -158,8 +158,8 @@ async def login(
 
     identity = req.username_or_email.strip().lower()
     client = request.client.host if request.client else "unknown"
-    user_key = f"aio:login:user:{client}:{identity}"
-    ip_key = f"aio:login:ip:{client}"
+    user_key = f"agent-platform:login:user:{client}:{identity}"
+    ip_key = f"agent-platform:login:ip:{client}"
     if await exceeded(ip_key, 100, 300) or await exceeded(user_key, 20, 300):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

@@ -353,13 +353,13 @@ async def test_recovery_cleans_only_scoped_stopped_containers(setup):
         "sleep",
         name="foreign",
         labels={
-            "aio.namespace": "another-deployment",
-            "aio.user_id": "user",
-            "aio.ephemeral": "true",
+            "agent-platform.namespace": "another-deployment",
+            "agent-platform.user_id": "user",
+            "agent-platform.ephemeral": "true",
         },
     )
     legacy = daemon.create(
-        "image", "sleep", name="legacy", labels={"aio.user_id": "user", "aio.ephemeral": "true"}
+        "image", "sleep", name="legacy", labels={"agent-platform.user_id": "user", "agent-platform.ephemeral": "true"}
     )
     foreign.stop()
     legacy.stop()
@@ -507,8 +507,8 @@ async def test_running_legacy_container_is_not_duplicated_or_deleted(setup):
         "sleep",
         name="legacy",
         labels={
-            "aio.user_id": "user",
-            "aio.ephemeral": "true",
+            "agent-platform.user_id": "user",
+            "agent-platform.ephemeral": "true",
             "com.docker.compose.project": settings.sandbox.namespace,
         },
     )
@@ -524,7 +524,7 @@ async def test_changed_config_or_duplicate_running_containers_are_preserved(setu
     manager = SandboxManager(storage)
     sandbox = await obtain(manager)
     container = daemon.get(sandbox.container_id)
-    container.labels["aio.config"] = "old-config"
+    container.labels["agent-platform.config"] = "old-config"
     with pytest.raises(RuntimeError, match="configuration"):
         await obtain(SandboxManager(storage))
     duplicate = daemon.create("image", "sleep", name="duplicate", labels=container.labels.copy())

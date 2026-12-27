@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-import redis.asyncio as aioredis
+import redis.asyncio as redis_async
 import structlog
 
 from agent_platform.core.config import settings
@@ -17,16 +17,16 @@ logger = structlog.get_logger()
 
 _LOCAL_PRUNE_THRESHOLD = 4096
 _COUNT_TTL_SECONDS = 7 * 24 * 3600
-_client: aioredis.Redis | None = None
+_client: redis_async.Redis | None = None
 _local_until: dict[str, float] = {}
 _local_counts: dict[str, int] = {}
 _local_windows: dict[str, tuple[int, float]] = {}
 
 
-def _redis() -> aioredis.Redis:
+def _redis() -> redis_async.Redis:
     global _client
     if _client is None:
-        _client = aioredis.Redis.from_url(
+        _client = redis_async.Redis.from_url(
             settings.redis.url, decode_responses=True,
             socket_connect_timeout=1.0, socket_timeout=1.0,
         )

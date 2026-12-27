@@ -34,17 +34,17 @@ from websockets.exceptions import WebSocketException
 TOKEN = os.environ["CLOUD_BROWSER_NODE_TOKEN"]
 if len(TOKEN) < 32:
     raise RuntimeError("CLOUD_BROWSER_NODE_TOKEN must have at least 32 characters")
-NAMESPACE = os.environ.get("CLOUD_BROWSER_NAMESPACE", "aio-cloud-browser")
+NAMESPACE = os.environ.get("CLOUD_BROWSER_NAMESPACE", "agent-platform-cloud-browser")
 if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", NAMESPACE):
     raise RuntimeError("Invalid browser namespace")
-PUBLIC_NETWORK = os.environ.get("CLOUD_BROWSER_EGRESS_NETWORK", "aio-cloud-browser-egress")
+PUBLIC_NETWORK = os.environ.get("CLOUD_BROWSER_EGRESS_NETWORK", "agent-platform-cloud-browser-egress")
 EGRESS_DNS = parse_dns_servers(os.environ.get("CLOUD_BROWSER_EGRESS_DNS", ""))
 DENY_CIDRS = os.environ.get("CLOUD_BROWSER_DENY_CIDRS", "")
 CAPACITY = int(os.environ.get("CLOUD_BROWSER_NODE_CAPACITY", "8"))
 MAX_AGE = int(os.environ.get("CLOUD_BROWSER_MAX_AGE_SECONDS", "14400"))
-LABEL = "com.aio.cloud-browser.namespace"
-SESSION_LABEL = "com.aio.cloud-browser.session"
-KIND = "com.aio.cloud-browser.kind"
+LABEL = "dev.agentplatform.cloud-browser.namespace"
+SESSION_LABEL = "dev.agentplatform.cloud-browser.session"
+KIND = "dev.agentplatform.cloud-browser.kind"
 MAX_FRAME = 16 * 1024 * 1024
 STATE = Path(os.getenv("CLOUD_BROWSER_NODE_STATE_DIR", "/var/lib/cloud-browser"))
 TERMINAL = STATE / "terminal"
@@ -52,9 +52,9 @@ TERMINAL.mkdir(exist_ok=True, parents=True, mode=0o700)
 NODE_ID = str(load_node_id(STATE))
 NODE_ID_HEADER = "X-Cloud-Browser-Node-ID"
 PROFILE_STORE = ProfileStore.from_env()
-PROFILE_LABEL = "com.aio.cloud-browser.profile"
-USER_LABEL = "com.aio.cloud-browser.user"
-TENANT_LABEL = "com.aio.cloud-browser.tenant"
+PROFILE_LABEL = "dev.agentplatform.cloud-browser.profile"
+USER_LABEL = "dev.agentplatform.cloud-browser.user"
+TENANT_LABEL = "dev.agentplatform.cloud-browser.tenant"
 SECCOMP = json.dumps(
     json.loads(Path("/app/chromium-seccomp.json").read_text()), separators=(",", ":")
 )
@@ -310,7 +310,7 @@ def reconnect_controller(network):
     network.reload()
     me = socket.gethostname()
     if not any(cid.startswith(me) for cid in (network.attrs.get("Containers") or {})):
-        network.connect(me, aliases=["aio-controller"])
+        network.connect(me, aliases=["agent-platform-controller"])
 
 
 def worker_address(session_id):

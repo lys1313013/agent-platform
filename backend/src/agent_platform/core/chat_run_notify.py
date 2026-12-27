@@ -11,14 +11,14 @@ import asyncio
 import json
 from uuid import UUID
 
-import redis.asyncio as aioredis
+import redis.asyncio as redis_async
 import structlog
 
 from agent_platform.core.config import settings
 
 logger = structlog.get_logger()
 
-CHANNEL_PREFIX = "aio:chat_run:"
+CHANNEL_PREFIX = "agent-platform:chat_run:"
 _RECONNECT_SECONDS = 1.0
 
 
@@ -27,7 +27,7 @@ class ChatRunNotifier:
         self._versions: dict[str, int] = {}
         self._waiters: dict[str, set[asyncio.Event]] = {}
         self._listen_task: asyncio.Task | None = None
-        self._client: aioredis.Redis | None = None
+        self._client: redis_async.Redis | None = None
         self._publish_tasks: set[asyncio.Task] = set()
         self._publish_warned_at = 0.0
         self._listen_warned = False
@@ -141,9 +141,9 @@ class ChatRunNotifier:
         if client is not None:
             await client.aclose()
 
-    def _redis(self) -> aioredis.Redis:
+    def _redis(self) -> redis_async.Redis:
         if self._client is None:
-            self._client = aioredis.Redis.from_url(
+            self._client = redis_async.Redis.from_url(
                 settings.redis.url, decode_responses=True,
                 socket_connect_timeout=1.0, socket_timeout=1.0,
             )

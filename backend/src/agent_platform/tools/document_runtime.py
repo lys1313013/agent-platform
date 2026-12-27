@@ -366,7 +366,7 @@ def run(operation, args, root):
         raise ValueError("Unsupported OCR language")
     if args.get("ocr_layout", "auto") not in {"auto", "block", "sparse"}:
         raise ValueError("Unsupported OCR layout")
-    with tempfile.TemporaryDirectory(prefix="aio-document-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="agent-platform-document-") as temporary:
         directory = Path(temporary)
         if operation == "view_image":
             if path.suffix.lower() not in IMAGE_EXTS:

@@ -803,7 +803,7 @@ def fire_memory_extraction(
         from agent_platform.core.throttle import allow_once
 
         if not await allow_once(
-            f"aio:memory_extract:{session_id}", _MEMORY_EXTRACTION_INTERVAL_SECONDS,
+            f"agent-platform:memory_extract:{session_id}", _MEMORY_EXTRACTION_INTERVAL_SECONDS,
         ):
             return
         created = await MemoryService.extract_memories_from_conversation(
@@ -873,7 +873,7 @@ async def update_context_summary(
 
         # The loaded history is capped by the soft limit, so throttle on the
         # session's absolute message count instead of len(history).
-        batch_key = f"aio:context_summary_at:{session_id}"
+        batch_key = f"agent-platform:context_summary_at:{session_id}"
         previous = await claim_message_batch(batch_key, total_messages, min_delta=4)
         if previous is None:
             return

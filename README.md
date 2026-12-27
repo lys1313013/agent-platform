@@ -88,7 +88,7 @@ docker compose up -d --wait
 
 两者通过 `agent-platform-infra` 网络连接；自定义网络时，在根目录 `.env` 中统一设置 `INFRA_NETWORK_NAME`。应用执行 `docker compose down` 只停止应用，不会停止 PostgreSQL、Redis、MinIO 或删除基础服务网络。
 
-基础服务保留原默认数据卷名 `aio-agent-platform_pgdata` 和 `aio-agent-platform_minio_data`。已有部署若使用过自定义项目名，请先用 `docker volume ls` 核对，并通过 `POSTGRES_VOLUME_NAME`、`MINIO_VOLUME_NAME` 指定原数据卷，再切换基础服务项目；不要同时运行新旧基础服务容器。
+基础服务默认使用 `agent-platform-base_pgdata` 和 `agent-platform-base_minio_data`。切换已有部署前，请核对目标数据库、数据卷和对象存储桶，并按[命名空间切换说明](backend/ops/namespace/README.md)完成离线检查。
 
 ### 启动后端（终端 1）
 

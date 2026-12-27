@@ -2,8 +2,8 @@
 
 import json
 
-_START = "<!-- aio-user-portrait:start -->"
-_END = "<!-- aio-user-portrait:end -->"
+_START = "<!-- agent-platform-user-portrait:start -->"
+_END = "<!-- agent-platform-user-portrait:end -->"
 
 
 def format_portrait_section(portrait: str | None) -> str:

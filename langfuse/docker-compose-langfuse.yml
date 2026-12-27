@@ -48,9 +48,9 @@ services:
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set NEXTAUTH_SECRET in .env}
       AUTH_DISABLE_SIGNUP: "true"
       AUTH_DISABLE_USERNAME_PASSWORD: "false"
-      LANGFUSE_INIT_ORG_ID: aio-org
-      LANGFUSE_INIT_ORG_NAME: AIO
-      LANGFUSE_INIT_PROJECT_ID: aio-agent-platform
+      LANGFUSE_INIT_ORG_ID: agent-platform-org
+      LANGFUSE_INIT_ORG_NAME: Agent Platform
+      LANGFUSE_INIT_PROJECT_ID: agent-platform
       LANGFUSE_INIT_PROJECT_NAME: agent-platform
       LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@example.com}
       LANGFUSE_INIT_USER_NAME: Admin

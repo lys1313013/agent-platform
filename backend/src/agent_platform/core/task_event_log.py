@@ -15,7 +15,7 @@ import json
 from typing import cast
 from uuid import UUID
 
-import redis.asyncio as aioredis
+import redis.asyncio as redis_async
 import structlog
 
 from agent_platform.core.config import settings
@@ -24,17 +24,17 @@ logger = structlog.get_logger()
 
 TASK_TTL_SECONDS = 30 * 60  # 与 task_registry.TASK_TTL_SECONDS 一致
 MAXLEN = 2000  # 单会话事件条数上限（近似）
-_KEY_PREFIX = "aio:task_events:"
+_KEY_PREFIX = "agent-platform:task_events:"
 _FIELD = "data"
 
 
-_client: aioredis.Redis | None = None
+_client: redis_async.Redis | None = None
 
 
-def _redis() -> aioredis.Redis:
+def _redis() -> redis_async.Redis:
     global _client
     if _client is None:
-        _client = aioredis.Redis.from_url(settings.redis.url, decode_responses=True)
+        _client = redis_async.Redis.from_url(settings.redis.url, decode_responses=True)
     return _client
 
 

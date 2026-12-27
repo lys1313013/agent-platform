@@ -1,4 +1,4 @@
-name: aio-cloud-browser
+name: agent-platform-cloud-browser
 
 # Standalone browser node. Start independently of the platform.
 # docker compose -f docker-compose.cloud-browser.yml up -d --no-build
@@ -9,8 +9,8 @@ services:
     user: "0:0"
     environment:
       CLOUD_BROWSER_NODE_TOKEN: ${CLOUD_BROWSER_NODE_TOKEN:?Set an independent random token of at least 32 characters}
-      CLOUD_BROWSER_NAMESPACE: ${CLOUD_BROWSER_NAMESPACE:-aio-cloud-browser}
-      CLOUD_BROWSER_EGRESS_NETWORK: ${CLOUD_BROWSER_EGRESS_NETWORK:-aio-cloud-browser-egress}
+      CLOUD_BROWSER_NAMESPACE: ${CLOUD_BROWSER_NAMESPACE:-agent-platform-cloud-browser}
+      CLOUD_BROWSER_EGRESS_NETWORK: ${CLOUD_BROWSER_EGRESS_NETWORK:-agent-platform-cloud-browser-egress}
       CLOUD_BROWSER_EGRESS_DNS: ${CLOUD_BROWSER_EGRESS_DNS:-}
       CLOUD_BROWSER_DENY_CIDRS: ${CLOUD_BROWSER_DENY_CIDRS:-}
       CLOUD_BROWSER_NODE_CAPACITY: ${CLOUD_BROWSER_NODE_CAPACITY:-8}
@@ -49,10 +49,11 @@ services:
 
 networks:
   control:
-    name: ${CLOUD_BROWSER_CONTROL_NETWORK:-aio-cloud-browser-control}
+    name: ${CLOUD_BROWSER_CONTROL_NETWORK:-agent-platform-cloud-browser-control}
   egress:
-    name: aio-cloud-browser-egress
+    name: ${CLOUD_BROWSER_EGRESS_NETWORK:-agent-platform-cloud-browser-egress}
     driver: bridge
     enable_ipv6: false
 volumes:
   cloud-browser-state:
+    name: ${CLOUD_BROWSER_STATE_VOLUME:-${COMPOSE_PROJECT_NAME}_cloud-browser-state}

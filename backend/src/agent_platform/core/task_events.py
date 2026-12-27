@@ -1,7 +1,7 @@
 """宠物任务事件的 Redis Pub/Sub 订阅端 broker。
 
 `task_registry` 在任务生命周期事件（started/tool/finished）时发布到 Redis 频道
-``aio:pet_task_events``，这里维护 user_id → SSE 连接队列的内存注册表，由共享的
+``agent-platform:pet_task_events``，这里维护 user_id → SSE 连接队列的内存注册表，由共享的
 pubsub 订阅后台任务按 user_id 过滤后写入各队列。SSE 端点通过 ``stream()`` 消费：
 连接即快照（读 task_registry），再收增量事件，附带心跳哨兵。
 
@@ -16,7 +16,7 @@ import json
 from collections.abc import AsyncIterator
 from uuid import UUID
 
-import redis.asyncio as aioredis
+import redis.asyncio as redis_async
 import structlog
 
 from agent_platform.core import task_registry
@@ -65,7 +65,7 @@ class TaskEventBroker:
             await asyncio.gather(task, return_exceptions=True)
 
     async def _listen_loop(self) -> None:
-        client = aioredis.Redis.from_url(settings.redis.url, decode_responses=True)
+        client = redis_async.Redis.from_url(settings.redis.url, decode_responses=True)
         try:
             while True:
                 pubsub = client.pubsub()

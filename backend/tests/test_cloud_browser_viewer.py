@@ -115,7 +115,7 @@ def stream_server(monkeypatch):
     async def revoke():
         await viewer.revoke(session.id, session.control_epoch)
 
-    with tempfile.TemporaryDirectory(prefix="aio-rfb-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="agent-platform-rfb-", dir="/tmp") as directory:
         socket_file = f"{directory}/redis.sock"
         process = subprocess.Popen(
             [executable, "--port", "0", "--unixsocket", socket_file,

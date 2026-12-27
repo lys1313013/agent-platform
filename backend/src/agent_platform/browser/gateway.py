@@ -140,7 +140,7 @@ class BrowserGateway:
                     peer = Peer(socket, device.id, device.connection_epoch)
                     self.peers[device.id] = peer
                 await socket.send_json({"id": handshake["id"], "result": {
-                    "server": "aio-browser-gateway", "version": "0.1.0", "protocol_version": "1.7",
+                    "server": "agent-platform-browser-gateway", "version": "0.1.0", "protocol_version": "1.7",
                     "min_compatible_protocol": "1.7", "min_compatible_peer": "0.0.0"}})
             supervisor = asyncio.create_task(self.supervise(peer))
             while not peer.closed:

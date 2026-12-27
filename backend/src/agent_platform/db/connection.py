@@ -26,7 +26,7 @@ _async_session_factory: async_sessionmaker[AsyncSession] | None = None
 # Optional user context for explicit background callers of get_db.
 # HTTP authentication binds its verified identity directly to the request session.
 current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=None)
-_RLS_USER_KEY = "aio_rls_user_id"
+_RLS_USER_KEY = "agent_platform_rls_user_id"
 _SET_RLS_USER = text("SELECT set_config('app.current_user_id', :uid, true)")
 
 
@@ -57,8 +57,8 @@ async def set_db_user(session: AsyncSession, user_id: UUID | str) -> None:
 def _ping_asyncpg(connection, record, proxy) -> None:
     """Check every reused connection with a single simple-protocol round trip."""
     # Pool record info is cleared whenever the physical connection is replaced.
-    if not record.info.get("aio_checked_out"):
-        record.info["aio_checked_out"] = True
+    if not record.info.get("agent_platform_checked_out"):
+        record.info["agent_platform_checked_out"] = True
         return
     try:
         # With no parameters asyncpg.execute uses a simple query. It needs

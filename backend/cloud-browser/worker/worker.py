@@ -426,7 +426,7 @@ PROFILE_MAX_BYTES = 64 * 1024 * 1024
 def unpack_profile(stream):
     try:
         with tarfile.open(fileobj=stream, mode="r:") as archive, tempfile.TemporaryDirectory(
-            prefix="aio-profile-import-", dir="/tmp"
+            prefix="agent-platform-profile-import-", dir="/tmp"
         ) as staging:
             root = Path(staging)
             seen = set()

@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from uuid import uuid4
 
-import redis.asyncio as aioredis
+import redis.asyncio as redis_async
 import structlog
 from apscheduler.executors.asyncio import AsyncIOExecutor
 from redis.exceptions import RedisError
@@ -48,7 +48,7 @@ context before create_task preserves the time even if execution crosses a minute
 
 class OccurrenceClaims:
     def __init__(self):
-        self._client = aioredis.Redis.from_url(
+        self._client = redis_async.Redis.from_url(
             settings.redis.url,
             socket_connect_timeout=2,
             socket_timeout=2,
@@ -64,7 +64,7 @@ class OccurrenceClaims:
         if age < 0 or age > MISFIRE_GRACE_SECONDS:
             logger.warning("cron_claim_outside_grace", job_id=job_id, age=age)
             return False
-        key = f"aio:cron:claim:{job_id}:{scheduled_at.isoformat()}"
+        key = f"agent-platform:cron:claim:{job_id}:{scheduled_at.isoformat()}"
         try:
             claimed = await self._client.set(
                 key, str(uuid4()), nx=True, ex=CLAIM_TTL_SECONDS

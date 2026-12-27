@@ -141,7 +141,7 @@ class CronJobService:
         # Serialize submissions by owner, including concurrent retries with different names.
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                          {"key": f"cron-create:{tenant_id}:{user_id}"})
-        job_id = uuid5(NAMESPACE_URL, f"aio-cron:{tenant_id}:{user_id}:{request_id}") if request_id else None
+        job_id = uuid5(NAMESPACE_URL, f"agent-platform-cron:{tenant_id}:{user_id}:{request_id}") if request_id else None
         if job_id is not None:
             existing = await db.get(CronJob, job_id)
             if existing is not None:

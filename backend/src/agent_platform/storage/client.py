@@ -39,7 +39,7 @@ class ObjectStorage:
     Used as the foundation layer for WorkspaceStorage, SkillStorage, etc.
     """
 
-    def __init__(self, bucket: str | None = None) -> None:
+    def __init__(self, bucket: str | None = None, *, create_bucket: bool = True) -> None:
         self._bucket = bucket or settings.storage.workspace_bucket
         self._client = Minio(
             endpoint=settings.storage.endpoint,
@@ -47,7 +47,8 @@ class ObjectStorage:
             secret_key=settings.storage.secret_key,
             secure=settings.storage.secure,
         )
-        self._ensure_bucket()
+        if create_bucket:
+            self._ensure_bucket()
 
     # ---- Bucket lifecycle ----
 

@@ -21,9 +21,9 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
 COPY node/app.py node/egress.py node/identity.py node/profile_store.py ./
 COPY worker/browser.py worker/worker.py worker/release_input.py worker/entrypoint.sh \
     worker/openbox-rc.xml worker/chromium-seccomp.json ./
-COPY worker/chromium-policy.json /etc/chromium/policies/managed/aio.json
-COPY worker/chromium-policy.json /etc/opt/chrome/policies/managed/aio.json
-COPY worker/chromium-policy.json /etc/opt/chrome_for_testing/policies/managed/aio.json
+COPY worker/chromium-policy.json /etc/chromium/policies/managed/agent-platform.json
+COPY worker/chromium-policy.json /etc/opt/chrome/policies/managed/agent-platform.json
+COPY worker/chromium-policy.json /etc/opt/chrome_for_testing/policies/managed/agent-platform.json
 
 USER 10001:10001
 CMD ["python", "/app/app.py"]

@@ -11,8 +11,8 @@ import httpx
 from websockets.asyncio.client import connect
 
 HOST = "cloud-browser-node:8795"
-SESSION_LABEL = "com.aio.cloud-browser.session"
-KIND_LABEL = "com.aio.cloud-browser.kind"
+SESSION_LABEL = "dev.agentplatform.cloud-browser.session"
+KIND_LABEL = "dev.agentplatform.cloud-browser.kind"
 NODE_ID_HEADER = "X-Cloud-Browser-Node-ID"
 
 
