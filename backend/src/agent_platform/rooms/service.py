@@ -9,8 +9,9 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer, load_only
 
-from agent_platform.core.chat import load_agent
+from agent_platform.auth.permissions import visible_filter
 from agent_platform.core.execution_scope import ExecutionAccessError, require_execution_user
 from agent_platform.db.models import (
     Agent,
@@ -57,16 +58,16 @@ async def owned_room(db: AsyncSession, room_id: UUID, user: User, *, lock=False)
 
 
 async def active_run(db: AsyncSession, room_id: UUID) -> ChatRoomRun | None:
-    return await db.scalar(select(ChatRoomRun).where(
+    return await db.scalar(select(ChatRoomRun).options(defer(ChatRoomRun.input)).where(
         ChatRoomRun.room_id == room_id, ChatRoomRun.status.in_(ACTIVE_RUNS),
     ))
 
 
-async def expire_stale_run(db: AsyncSession, room: ChatRoom) -> None:
-    """Called under the room lock; fences a dead worker without replaying its tools."""
+async def expire_stale_run(db: AsyncSession, room: ChatRoom) -> ChatRoomRun | None:
+    """Fence a dead worker under the room lock and return any still-active run."""
     run = await active_run(db, room.id)
     if run is None or run.heartbeat_at > now() - timedelta(seconds=LEASE_SECONDS):
-        return
+        return run
     run.status = "interrupted"
     run.error = "执行服务中断，已保留已有结果；请检查工具动作后重试失败成员"
     run.completed_at = now()
@@ -83,11 +84,11 @@ async def expire_stale_run(db: AsyncSession, room: ChatRoom) -> None:
                     message.status = "failed"
     touch(room)
     await db.flush()
+    return None
 
 
 async def require_idle(db: AsyncSession, room: ChatRoom) -> None:
-    await expire_stale_run(db, room)
-    if await active_run(db, room.id):
+    if await expire_stale_run(db, room):
         raise HTTPException(409, "聊天室正在执行，请停止或等待结束后再操作")
 
 
@@ -109,13 +110,25 @@ async def members(db: AsyncSession, room_id: UUID) -> list[ChatRoomMember]:
     ).order_by(ChatRoomMember.position))).all())
 
 
+async def _member_agents(
+    db: AsyncSession, user_id: UUID, tenant_id: UUID, agent_ids: list[UUID],
+) -> dict[UUID, Agent]:
+    """Read roster metadata once. The worker reauthorizes and loads each agent at execution."""
+    if not agent_ids:
+        return {}
+    agents = await db.scalars(
+        select(Agent)
+        .options(load_only(Agent.id, Agent.name, Agent.icon, Agent.description, raiseload=True))
+        .where(Agent.id.in_(agent_ids), Agent.is_active, visible_filter(Agent, user_id, tenant_id))
+    )
+    return {agent.id: agent for agent in agents}
+
+
 async def create_room(db: AsyncSession, user: User, req: RoomCreate) -> ChatRoom:
-    agents = []
-    for agent_id in req.agent_ids:
-        agent = await load_agent(db, agent_id, user)
-        if not agent:
-            raise HTTPException(404, "所选智能体不存在或无权使用")
-        agents.append(agent)
+    available = await _member_agents(db, user.id, user.tenant_id, req.agent_ids)
+    if len(available) != len(req.agent_ids):
+        raise HTTPException(404, "所选智能体不存在或无权使用")
+    agents = [available[agent_id] for agent_id in req.agent_ids]
     workspace = await WorkspaceService.get_or_create_default(db=db, user_id=user.id, tenant_id=user.tenant_id)
     room_id = uuid4()
     roster = [ChatRoomMember(
@@ -141,13 +154,15 @@ async def update_room(db: AsyncSession, room: ChatRoom, user: User, req: RoomUpd
     roster = await members(db, room.id)
     if req.agent_ids is not None:
         by_agent = {m.agent_id: m for m in roster}
+        joining = [aid for aid in req.agent_ids if aid not in by_agent or not by_agent[aid].is_active]
+        available = await _member_agents(db, user.id, room.tenant_id, joining)
+        if len(available) != len(joining):
+            raise HTTPException(404, "新增成员不可用或无权使用")
         changes = []
         for position, agent_id in enumerate(req.agent_ids):
             member = by_agent.get(agent_id)
             if member is None or not member.is_active:
-                agent = await load_agent(db, agent_id, user, tenant_id=room.tenant_id)
-                if not agent:
-                    raise HTTPException(404, "新增成员不可用或无权使用")
+                agent = available[agent_id]
                 if member is None:
                     member = ChatRoomMember(
                         id=uuid4(), room_id=room.id, agent_id=agent.id,
@@ -174,7 +189,7 @@ async def update_room(db: AsyncSession, room: ChatRoom, user: User, req: RoomUpd
     if default is None:
         raise HTTPException(422, "移除默认成员时，请指定另一位房间成员为默认回答成员")
     if default_id != room.default_member_id:
-        if not await load_agent(db, default.agent_id, user, tenant_id=room.tenant_id):
+        if not await _member_agents(db, user.id, room.tenant_id, [default.agent_id]):
             raise HTTPException(422, "默认回答成员不可用")
         room.default_member_id = default_id
         add_message(db, room, role="system", content=f"默认回答成员改为：{default.name}")
@@ -235,10 +250,12 @@ async def submit_run(db: AsyncSession, room: ChatRoom, user: User, req: RoomSend
         raise HTTPException(409, "请先恢复已归档的聊天室")
     roster = await members(db, room.id)
     targets = select_targets(req, roster, room.default_member_id)
+    by_id = {member.id: member for member in roster}
+    available = await _member_agents(db, user.id, room.tenant_id, [by_id[mid].agent_id for mid in targets])
     valid = []
     for mid in targets:
-        member = next(m for m in roster if m.id == mid)
-        if await load_agent(db, member.agent_id, user, tenant_id=room.tenant_id):
+        member = by_id[mid]
+        if member.agent_id in available:
             valid.append(mid)
         elif req.mode != "all":
             raise HTTPException(422, f"成员 {member.name} 当前不可用，请调整接收对象")
@@ -331,21 +348,24 @@ def message_dict(message: ChatRoomMessage) -> dict:
 
 
 async def room_detail(db: AsyncSession, room: ChatRoom, user: User, before: int | None = None) -> dict:
-    roster = await members(db, room.id)
-    allowed = set((await db.scalars(select(Agent.id).where(
-        Agent.tenant_id == room.tenant_id, Agent.is_active,
-        or_(Agent.visibility == "tenant", Agent.created_by == user.id),
-    ))).all())
+    # Keep unavailable members in historical snapshots without scanning the tenant's catalog.
+    roster = (await db.execute(
+        select(ChatRoomMember, Agent.id)
+        .outerjoin(Agent, (Agent.id == ChatRoomMember.agent_id) & Agent.is_active
+                   & visible_filter(Agent, user.id, room.tenant_id))
+        .where(ChatRoomMember.room_id == room.id)
+        .order_by(ChatRoomMember.position)
+    )).all()
     stmt = select(ChatRoomMessage).where(ChatRoomMessage.room_id == room.id)
     if before is not None:
         stmt = stmt.where(ChatRoomMessage.sequence < before)
     messages = list((await db.scalars(stmt.order_by(ChatRoomMessage.sequence.desc()).limit(101))).all())
     has_more = len(messages) > 100
     messages = list(reversed(messages[:100]))
-    runs = list((await db.scalars(select(ChatRoomRun).where(
+    runs = list((await db.scalars(select(ChatRoomRun).options(defer(ChatRoomRun.input)).where(
         ChatRoomRun.room_id == room.id,
     ).order_by(ChatRoomRun.created_at.desc()).limit(20))).all())
-    tasks = list((await db.scalars(select(ChatRoomTask).where(
+    tasks = list((await db.scalars(select(ChatRoomTask).options(defer(ChatRoomTask.context_snapshot)).where(
         ChatRoomTask.room_id == room.id,
         or_(ChatRoomTask.run_id.in_([r.id for r in runs]),
             ChatRoomTask.message_id.in_([m.id for m in messages])),
@@ -354,7 +374,7 @@ async def room_detail(db: AsyncSession, room: ChatRoom, user: User, before: int 
         **room_dict(room), "has_more": has_more,
         "members": [{**{key: getattr(m, key) for key in (
             "id", "agent_id", "name", "icon", "description", "position", "is_active",
-        )}, "available": m.is_active and m.agent_id in allowed} for m in roster],
+        )}, "available": m.is_active and agent_id is not None} for m, agent_id in roster],
         "messages": [message_dict(m) for m in messages],
         "runs": [{key: getattr(r, key) for key in (
             "id", "status", "error", "stop_requested", "created_at", "completed_at",

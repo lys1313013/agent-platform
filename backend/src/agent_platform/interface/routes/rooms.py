@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from agent_platform.auth.dependencies import CurrentUser, ExecutionUser
 from agent_platform.db.connection import get_db, get_session_factory
@@ -17,8 +18,6 @@ from agent_platform.db.models import (
     ChatRoom,
     ChatRoomRun,
     ChatRoomTask,
-    Tenant,
-    TenantMembership,
     User,
 )
 from agent_platform.interface.contracts import (
@@ -47,7 +46,7 @@ Db = Annotated[AsyncSession, Depends(get_db)]
 
 @router.get("", response_model=list[RoomOut])
 async def list_rooms(user: CurrentUser, db: Db, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
-    rooms = (await db.scalars(select(ChatRoom).where(
+    rooms = (await db.scalars(select(ChatRoom).options(defer(ChatRoom.summary)).where(
         ChatRoom.user_id == user.id, ChatRoom.tenant_id == user.tenant_id,
     ).order_by(ChatRoom.is_pinned.desc(), ChatRoom.updated_at.desc()).offset(offset).limit(limit))).all()
     return [service.room_dict(room) for room in rooms]
@@ -160,17 +159,17 @@ async def events(room_id: UUID, request: Request, user: ExecutionUser, db: Db,
         while time.monotonic() < deadline and not await request.is_disconnected():
             async with get_session_factory()() as stream_db:
                 current = await stream_db.get(User, user_id)
-                tenant = await stream_db.get(Tenant, tenant_id)
-                membership = await stream_db.scalar(select(TenantMembership.user_id).where(
-                    TenantMembership.user_id == user_id, TenantMembership.tenant_id == tenant_id,
-                ))
-                if (not current or not current.is_active
-                        or not tenant or not tenant.is_active or not membership):
+                if not current or not current.is_active:
                     yield 'data: {"type":"access_revoked"}\n\n'
                     return
                 try:
+                    # owned_room rechecks active membership against the room's
+                    # actual tenant on every tick, including keepalives.
                     room = await service.owned_room(stream_db, room_id, current, lock=True)
                 except HTTPException:
+                    yield 'data: {"type":"access_revoked"}\n\n'
+                    return
+                if room.tenant_id != tenant_id:
                     yield 'data: {"type":"access_revoked"}\n\n'
                     return
                 await service.expire_stale_run(stream_db, room)

@@ -24,7 +24,7 @@ def env(monkeypatch):
                     revision=0, message_sequence=0, is_archived=False)
     monkeypatch.setattr(service, 'require_idle', AsyncMock())
     monkeypatch.setattr(service, 'members', AsyncMock(return_value=roster))
-    monkeypatch.setattr(service, 'load_agent', AsyncMock(return_value=object()))
+    monkeypatch.setattr(service, '_member_agents', AsyncMock(return_value={m.agent_id: m for m in roster}))
     return SimpleNamespace(db=db, room=room, roster=roster,
                            user=SimpleNamespace(id=uuid4(), tenant_id=uuid4()))
 
@@ -49,10 +49,14 @@ async def test_duplicate_request_reuses_run_without_writing(env):
 async def test_targets_schedule_in_order_and_filter_unavailable_agents(env, mode):
     env.roster.append(SimpleNamespace(id=uuid4(), agent_id=uuid4(), is_active=True,
                                      name='测试', description='测试'))
-    service.load_agent.side_effect = [object(), None, object()] if mode == 'all' else [object()]
+    service._member_agents.return_value = {m.agent_id: m for m in env.roster[::2]}
     req = RoomSend(request_id=uuid4(), message='评审', mode=mode,
                    member_ids=[env.roster[2].id] if mode == 'mentions' else [])
     run, created = await service.submit_run(env.db, env.room, env.user, req)
+    service._member_agents.assert_awaited_once_with(
+        env.db, env.user.id, env.room.tenant_id,
+        [m.agent_id for m in env.roster] if mode == 'all' else [env.roster[2].agent_id],
+    )
     tasks = [c.args[0] for c in env.db.add.call_args_list if isinstance(c.args[0], ChatRoomTask)]
     expected = [env.roster[0].id, env.roster[2].id] if mode == 'all' else [env.roster[2].id]
     assert created and [t.member_id for t in tasks] == expected
@@ -61,7 +65,7 @@ async def test_targets_schedule_in_order_and_filter_unavailable_agents(env, mode
 
 
 async def test_unavailable_selected_member_rejected_without_writes(env):
-    service.load_agent.return_value = None
+    service._member_agents.return_value = {}
     with pytest.raises(HTTPException) as error:
         await service.submit_run(env.db, env.room, env.user,
                                  RoomSend(request_id=uuid4(), message='评审'))

@@ -174,3 +174,45 @@ async def test_next_request_rechecks_membership_and_credentials(owner, consumer,
     await db_session.execute(update(User).where(User.id == uid).values(credential_version=1))
     await db_session.commit()
     assert (await consumer.get("/api/settings/tenants")).status_code == 401
+
+
+async def test_room_members_are_batched_and_snapshots_stay_private(
+    owner, consumer, db_session, statements, monkeypatch,
+):
+    from agent_platform.interface.routes import rooms
+
+    uid, tid, aid = owner
+    ids = [uuid4() for _ in range(4)] + [aid]
+    db_session.add_all(
+        Agent(id=agent_id, created_by=uid, tenant_id=tid, name=f"Member {index}", system_prompt="private")
+        for index, agent_id in enumerate(ids[:-1])
+    )
+    await db_session.commit()
+    requested = list(map(str, ids))
+    response = await consumer.post("/api/rooms", json={"goal": "Review", "agent_ids": requested})
+    assert response.status_code == 201
+    room = response.json()
+    assert [m["agent_id"] for m in room["members"]] == requested
+    assert room["default_member_id"] == room["members"][0]["id"]
+    assert sum("FROM agents" in sql for sql in statements) == 1
+    assert "system_prompt" not in " ".join(statements)
+
+    await db_session.execute(update(Agent).where(Agent.id == aid).values(is_active=False))
+    await db_session.commit()
+    path = f"/api/rooms/{room['id']}"
+    monkeypatch.setattr(rooms, "start_run", lambda *args: None)
+    statements.clear()
+    response = await consumer.post(f"{path}/runs", json={
+        "request_id": str(uuid4()), "message": "Review", "mode": "all",
+    })
+    assert response.status_code == 202
+    assert sum("FROM agents" in sql for sql in statements) == 1
+    assert "system_prompt" not in " ".join(statements)
+
+    statements.clear()
+    detail = await consumer.get(path)
+    assert detail.status_code == 200
+    assert [m["available"] for m in detail.json()["members"]] == [True] * 4 + [False]
+    assert [t["member_id"] for t in detail.json()["tasks"]] == [m["id"] for m in room["members"][:-1]]
+    assert "chat_room_tasks.context_snapshot" not in " ".join(statements)
+    assert "chat_room_runs.input" not in " ".join(statements)
