@@ -13,14 +13,17 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from agent_platform.auth.dependencies import CurrentUser, ExecutionUser
+from agent_platform.auth.permissions import visible_filter
 from agent_platform.core import task_event_log, task_registry
 from agent_platform.core.chat_history import restore_reasoning_order
 from agent_platform.core.session_access import owned_session, visible_sessions
 from agent_platform.db import Message, Session
 from agent_platform.db.connection import get_db, get_session_factory
 from agent_platform.db.models import (
+    Agent,
     ChatRun,
     ChatRunEvent,
 )
@@ -139,9 +142,11 @@ async def create_session(
     from agent_platform.workspaces.service import WorkspaceService
 
     if req.agent_id:
-        from agent_platform.core.chat import load_agent
-
-        if not await load_agent(db, req.agent_id, user, tenant_id=user.tenant_id):
+        # Only validate the binding here. Chat execution loads the full agent graph.
+        agent_id = await db.scalar(select(Agent.id).where(
+            Agent.id == req.agent_id, Agent.is_active, visible_filter(Agent, user.id, user.tenant_id),
+        ))
+        if agent_id is None:
             raise HTTPException(404, "智能体不存在或无权使用")
     if req.workspace_id and not await WorkspaceService.get_workspace(db, req.workspace_id, user.id, tenant_id=user.tenant_id):
         raise HTTPException(404, "工作区不存在或无权访问")
@@ -171,7 +176,7 @@ async def list_sessions(
     pinned_first: bool = False,
 ) -> list[Session]:
     """Page only sessions whose bound agent and tenant remain accessible."""
-    query = visible_sessions(user.id, user.tenant_id)
+    query = visible_sessions(user.id, user.tenant_id).options(defer(Session.context_summary, raiseload=True))
     if agent_id is not None:
         query = query.where(Session.agent_id == agent_id)
     if search:
@@ -301,12 +306,6 @@ async def get_session_status(
     触发的会话会返回 running=true，前端据此显示「重新连接」入口。
     """
     await owned_session(db, session_id, user.id)
-    result = await db.execute(
-        select(Session.id).where(Session.id == session_id, Session.user_id == user.id, Session.source != "room")
-    )
-    if result.scalar_one_or_none() is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-
     task = await task_registry.get_task(user.id, session_id)
     if task is None:
         return SessionStatusOut(session_id=str(session_id), is_running=False)
@@ -339,12 +338,6 @@ async def session_events_stream(
     Redis 不可用时流为空，前端收到 EOF 以 ``closed`` 收尾。
     """
     await owned_session(db, session_id, user.id)
-    result = await db.execute(
-        select(Session.id).where(Session.id == session_id, Session.user_id == user.id, Session.source != "room")
-    )
-    if result.scalar_one_or_none() is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-
     await db.commit()
 
     async def event_generator():

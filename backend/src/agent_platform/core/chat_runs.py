@@ -21,6 +21,7 @@ import structlog
 from fastapi import HTTPException
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import defer
 
 from agent_platform.core import run_confirmations
 from agent_platform.core.chat_history import _merge_file_changes
@@ -223,11 +224,16 @@ async def expire_run(db, run: ChatRun, *, skip_locked: bool = False) -> None:
 
 async def latest(db, user_id: UUID, session_id: UUID) -> ChatRun | None:
     await user_scope(db, user_id)
-    session = await db.scalar(select(Session).where(Session.id == session_id, Session.user_id == user_id, Session.source != "room"))
-    if not session:
+    row = (await db.execute(
+        select(Session, ChatRun)
+        .options(defer(Session.context_summary))
+        .outerjoin(ChatRun, (ChatRun.session_id == Session.id) & (ChatRun.user_id == Session.user_id))
+        .where(Session.id == session_id, Session.user_id == user_id, Session.source != "room")
+        .order_by(ChatRun.created_at.desc()).limit(1)
+    )).one_or_none()
+    if row is None:
         raise HTTPException(404, "Session not found")
-    run = await db.scalar(select(ChatRun).where(ChatRun.session_id == session_id, ChatRun.user_id == user_id)
-                          .order_by(ChatRun.created_at.desc()).limit(1))
+    session, run = row
     if run:
         await authorize_run(db, run, session=session)
         await expire_run(db, run, skip_locked=True)

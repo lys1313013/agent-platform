@@ -60,6 +60,15 @@ class CronJobService:
     """Stateless service for managing scheduled tasks."""
 
     @staticmethod
+    def jobs_query(tenant_id: UUID, *, actor_user_id: UUID):
+        """Owner-scoped rows for a tenant already authorized by the caller."""
+        return (
+            select(CronJob)
+            .where(CronJob.tenant_id == tenant_id, CronJob.user_id == actor_user_id)
+            .order_by(CronJob.last_run_at.desc().nulls_last(), CronJob.id.desc())
+        )
+
+    @staticmethod
     async def list_jobs(
         db: AsyncSession,
         tenant_id: UUID,
@@ -69,14 +78,8 @@ class CronJobService:
         actor_user_id: UUID,
     ) -> list[CronJob]:
         await require_execution_user(db, actor_user_id, tenant_id)
-        stmt = (
-            select(CronJob)
-            .where(CronJob.tenant_id == tenant_id, CronJob.user_id == actor_user_id)
-            .order_by(CronJob.last_run_at.desc().nulls_last())
-            .limit(limit)
-            .offset(offset)
-        )
-        result = await db.execute(stmt)
+        stmt = CronJobService.jobs_query(tenant_id, actor_user_id=actor_user_id)
+        result = await db.execute(stmt.limit(limit).offset(offset))
         return list(result.scalars().all())
 
     @staticmethod

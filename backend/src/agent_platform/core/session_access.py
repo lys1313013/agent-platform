@@ -30,42 +30,48 @@ def in_session_tenant(tenant_id: UUID):
     )
 
 
-def visible_sessions(user_id: UUID, tenant_id: UUID, *, command_scope: bool = False, allow_private: bool = True):
-    """Filter before pagination and before publishing session names to a command transport."""
+def _private_history_in_tenant(user_id: UUID, tenant_id: UUID):
+    """At least one bound browser record, and none from another tenant."""
     grant = select(BrowserGrant.id).where(
         BrowserGrant.chat_session_id == Session.id, BrowserGrant.user_id == user_id,
-    ).correlate(Agent, Session)
+    )
     cloud = select(CloudBrowserSession.id).where(
         CloudBrowserSession.chat_session_id == Session.id, CloudBrowserSession.user_id == user_id,
         CloudBrowserSession.bound_at.is_not(None),
-    ).correlate(Agent, Session)
-    private_scope = and_(
-        Agent.tenant_id == tenant_id,
-        or_(grant.where(BrowserGrant.tenant_id == Agent.tenant_id).exists(),
-            cloud.where(CloudBrowserSession.tenant_id == Agent.tenant_id).exists()),
-        ~cloud.where(CloudBrowserSession.tenant_id != Agent.tenant_id).exists(),
-        ~grant.where(BrowserGrant.tenant_id != Agent.tenant_id).exists(),
     )
-    visible_agent = (
+    return and_(
+        or_(grant.where(BrowserGrant.tenant_id == tenant_id).exists(),
+            cloud.where(CloudBrowserSession.tenant_id == tenant_id).exists()),
+        ~cloud.where(CloudBrowserSession.tenant_id != tenant_id).exists(),
+        ~grant.where(BrowserGrant.tenant_id != tenant_id).exists(),
+    )
+
+
+def visible_sessions(user_id: UUID, tenant_id: UUID, *, command_scope: bool = False, allow_private: bool = True):
+    """Filter before pagination and before publishing session names to a command transport."""
+    # Independent of the outer session row so PostgreSQL can build the set once.
+    visible_agents = (
         select(Agent.id)
         .join(Tenant, Tenant.id == Agent.tenant_id)
         .join(TenantMembership, TenantMembership.tenant_id == Tenant.id)
         .where(
-            Agent.id == Session.agent_id, Agent.is_active, Tenant.is_active,
+            Agent.tenant_id == tenant_id, Agent.is_active, Tenant.is_active,
             TenantMembership.user_id == user_id,
             or_(Agent.visibility == "tenant", Agent.created_by == user_id),
-            or_(Session.browser_private.is_(False), private_scope),
         )
     )
-    visible_agent = visible_agent.where(Agent.tenant_id == tenant_id)
-    query = select(Session).where(
+    browser_access = Session.browser_private.is_(False)
+    if allow_private:
+        browser_access = or_(browser_access, _private_history_in_tenant(user_id, tenant_id))
+    return select(Session).where(
         Session.user_id == user_id, Session.source != "room",
-        in_session_tenant(tenant_id),
-        or_(and_(Session.agent_id.is_(None), Session.browser_private.is_(False)), visible_agent.exists()),
+        or_(
+            and_(Session.agent_id.is_(None), Session.tenant_id == tenant_id, Session.browser_private.is_(False)),
+            # Only a visible bound agent can establish ownership of legacy rows.
+            and_(or_(Session.tenant_id == tenant_id, Session.tenant_id.is_(None)),
+                 Session.agent_id.in_(visible_agents), browser_access),
+        ),
     )
-    if not allow_private:
-        query = query.where(Session.browser_private.is_(False))
-    return query
 
 
 async def authorize_session(db, session: Session, user_id: UUID, *, tenant_id: UUID | None = None) -> UUID:

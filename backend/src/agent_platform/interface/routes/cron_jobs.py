@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_platform.auth.dependencies import CurrentUser, ExecutionUser
@@ -124,6 +124,18 @@ class CronJobRunListResponse(BaseModel):
     total: int
 
 
+async def _page(db: AsyncSession, query: Select, limit: int, offset: int):
+    # An uncorrelated count lets the page use a LIMIT index scan while the
+    # count can use its own narrow plan. Both share one DB snapshot and trip.
+    count = query.order_by(None).with_only_columns(func.count(), maintain_column_froms=True)
+    page = query.add_columns(count.correlate(None).scalar_subquery()).limit(limit).offset(offset)
+    rows = (await db.execute(page)).all()
+    if rows:
+        return rows, rows[0][-1]
+    # A page beyond the end has no row to carry the total.
+    return rows, await db.scalar(count) if offset else 0
+
+
 # ---- Endpoints ----
 
 
@@ -133,20 +145,15 @@ async def list_cron_jobs(
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-) -> dict:
+) -> CronJobListResponse:
     """List the caller's cron jobs in the selected tenant."""
-    jobs = await CronJobService.list_jobs(db, user.tenant_id, limit=limit, offset=offset, actor_user_id=user.id)
-
-    count_stmt = (
-        select(func.count()).select_from(CronJob).where(CronJob.tenant_id == user.tenant_id, CronJob.user_id == user.id)
-    )
-    total_result = await db.execute(count_stmt)
-    total = total_result.scalar()
-
+    # CurrentUser has already checked this exact tenant and actor.
+    query = CronJobService.jobs_query(user.tenant_id, actor_user_id=user.id)
+    rows, total = await _page(db, query, limit, offset)
     return CronJobListResponse(
-        items=[CronJobOut.from_model(j) for j in jobs],
+        items=[CronJobOut.from_model(job) for job, _ in rows],
         total=total,
-    ).model_dump(mode="json")
+    )
 
 
 @router.post("", response_model=CronJobOut, status_code=201)
@@ -203,12 +210,11 @@ async def list_all_cron_job_runs(
     status: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-) -> dict:
+) -> CronJobRunListResponse:
     """List the caller's run records in the selected tenant.
 
     Supports filtering by job (tenant-validated) and status, with
-    server-side pagination. LEFT JOINs CronJob so the job name survives
-    even after the job itself is deleted.
+    server-side pagination. Deleted jobs keep their history without a name.
     """
     filters = [CronJobRun.tenant_id == user.tenant_id, CronJobRun.user_id == user.id]
 
@@ -223,29 +229,21 @@ async def list_all_cron_job_runs(
 
     runs_stmt = (
         select(CronJobRun, CronJob.name)
-        .outerjoin(CronJob, CronJob.id == CronJobRun.job_id)
+        .outerjoin(CronJob, (CronJob.id == CronJobRun.job_id)
+                   & (CronJob.tenant_id == CronJobRun.tenant_id)
+                   & (CronJob.user_id == CronJobRun.user_id))
         .where(*filters)
-        .order_by(CronJobRun.started_at.desc())
-        .limit(limit)
-        .offset(offset)
+        .order_by(CronJobRun.started_at.desc(), CronJobRun.id.desc())
     )
-    rows = (await db.execute(runs_stmt)).all()
-
-    count_stmt = (
-        select(func.count()).select_from(CronJobRun).where(*filters)
-    )
-    total = (await db.execute(count_stmt)).scalar()
+    rows, total = await _page(db, runs_stmt, limit, offset)
 
     items: list[CronJobRunOut] = []
-    for run, job_name in rows:
+    for run, job_name, _ in rows:
         item = CronJobRunOut.model_validate(run)
         item.job_name = job_name
         items.append(item)
 
-    return CronJobRunListResponse(
-        items=items,
-        total=total or 0,
-    ).model_dump(mode="json")
+    return CronJobRunListResponse(items=items, total=total)
 
 
 @router.get("/{job_id}", response_model=CronJobOut)
@@ -360,7 +358,7 @@ async def list_cron_job_runs(
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-) -> dict:
+) -> CronJobRunListResponse:
     """List execution logs for a cron job."""
     job = await _owned_job(db, job_id, user.id)
     if not job:
@@ -368,22 +366,12 @@ async def list_cron_job_runs(
 
     runs_stmt = (
         select(CronJobRun)
-        .where(CronJobRun.job_id == job_id, CronJobRun.user_id == user.id)
-        .order_by(CronJobRun.started_at.desc())
-        .limit(limit)
-        .offset(offset)
+        .where(CronJobRun.job_id == job_id, CronJobRun.user_id == user.id, CronJobRun.tenant_id == job.tenant_id)
+        .order_by(CronJobRun.started_at.desc(), CronJobRun.id.desc())
     )
-    runs_result = await db.execute(runs_stmt)
-    runs = list(runs_result.scalars().all())
-
-    count_stmt = (
-        select(func.count())
-        .select_from(CronJobRun)
-        .where(CronJobRun.job_id == job_id, CronJobRun.user_id == user.id)
-    )
-    total = (await db.execute(count_stmt)).scalar()
+    rows, total = await _page(db, runs_stmt, limit, offset)
 
     return CronJobRunListResponse(
-        items=[CronJobRunOut.model_validate(r) for r in runs],
-        total=total or 0,
-    ).model_dump(mode="json")
+        items=[CronJobRunOut.model_validate(run) for run, _ in rows],
+        total=total,
+    )

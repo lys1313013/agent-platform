@@ -13,10 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from agent_platform.auth.dependencies import CurrentUser
+from agent_platform.cloud_browser.runtime import get_runtime
 from agent_platform.db.connection import get_db
-from agent_platform.db.models import Agent
+from agent_platform.db.models import Agent, User
 
 router = APIRouter(tags=["portal"])
 
@@ -34,16 +36,20 @@ class PortalAgentOut(BaseModel):
     cloud_browser_enabled: bool = False
 
 
-def _portal_visible_to(user):
-    return (
-        (Agent.tenant_id == user.tenant_id)
-        & or_(Agent.visibility == "tenant", Agent.created_by == user.id)
+def _portal_agents(user: User):
+    # Keep prompts and execution configuration out of the portal's DB result.
+    return select(Agent).options(
+        load_only(
+            Agent.id, Agent.name, Agent.description, Agent.icon, Agent.welcome_message,
+            Agent.starter_prompts, Agent.enabled_tools, raiseload=True,
+        )
+    ).where(
+        Agent.is_active, Agent.tenant_id == user.tenant_id,
+        or_(Agent.visibility == "tenant", Agent.created_by == user.id),
     )
 
 
-def _to_portal_out(agent: Agent) -> PortalAgentOut:
-    from agent_platform.cloud_browser.runtime import get_runtime
-
+def _to_portal_out(agent: Agent, *, cloud_enabled: bool) -> PortalAgentOut:
     return PortalAgentOut(
         id=agent.id,
         name=agent.name,
@@ -52,7 +58,7 @@ def _to_portal_out(agent: Agent) -> PortalAgentOut:
         welcome_message=agent.welcome_message,
         starter_prompts=agent.starter_prompts,
         local_browser_enabled="local_browser_open" in (agent.enabled_tools or []),
-        cloud_browser_enabled=get_runtime().enabled and "cloud_browser_open" in (agent.enabled_tools or []),
+        cloud_browser_enabled=cloud_enabled and "cloud_browser_open" in (agent.enabled_tools or []),
     )
 
 
@@ -61,12 +67,9 @@ async def list_portal_agents(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[PortalAgentOut]:
-    result = await db.execute(
-        select(Agent)
-        .where(Agent.is_active, _portal_visible_to(user))
-        .order_by(Agent.created_at)
-    )
-    return [_to_portal_out(a) for a in result.scalars().all()]
+    agents = await db.scalars(_portal_agents(user).order_by(Agent.created_at))
+    cloud_enabled = get_runtime().enabled
+    return [_to_portal_out(a, cloud_enabled=cloud_enabled) for a in agents]
 
 
 @router.get("/api/portal/agents/{agent_id}", response_model=PortalAgentOut)
@@ -75,12 +78,7 @@ async def get_portal_agent(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> PortalAgentOut:
-    result = await db.execute(
-        select(Agent).where(
-            Agent.id == agent_id, Agent.is_active, _portal_visible_to(user)
-        )
-    )
-    agent = result.scalar_one_or_none()
+    agent = await db.scalar(_portal_agents(user).where(Agent.id == agent_id))
     if not agent:
         raise HTTPException(status_code=404, detail="智能体不存在或无权访问")
-    return _to_portal_out(agent)
+    return _to_portal_out(agent, cloud_enabled=get_runtime().enabled)

@@ -679,6 +679,7 @@ class Session(Base):
 
     __table_args__ = (
         Index("idx_sessions_user", "user_id", "updated_at"),
+        Index("idx_sessions_user_source_pinned", "user_id", "source", "is_pinned", "updated_at", "id"),
         {"comment": "会话表"},
     )
 
@@ -1214,6 +1215,7 @@ class CronJobRun(Base):
 
     __table_args__ = (
         Index("idx_cron_job_runs_job", "job_id", "started_at"),
+        Index("idx_cron_runs_owner_started", "tenant_id", "user_id", "started_at", "id"),
         {"comment": "定时任务运行日志表"},
     )
 
