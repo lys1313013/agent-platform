@@ -193,9 +193,10 @@ async def test_tool_and_extraction_call_reconciliation_without_database(monkeypa
     assert reconcile.call_args.args[:4] == (db, uid, 'L2', '刚入门')
     assert reconcile.call_args.kwargs['agent_id'] == agent
     reconcile.reset_mock()
-    # Background authorization checks browser privacy, then the source Session and Agent tenant,
-    # then the active user/membership. A bare UUID is not a Session object.
-    db.scalar.side_effect = [False, SimpleNamespace(agent_id=agent, tenant_id=tenant), tenant, SimpleNamespace(id=uid)]
+    # The agent's tenant and the active membership now come from the same row.
+    db.scalar.side_effect = [False, SimpleNamespace(agent_id=agent, tenant_id=tenant)]
+    db.execute.return_value = MagicMock()
+    db.execute.return_value.one_or_none.return_value = (tenant, True)
     provider = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content=json.dumps({
         'l2_memories': [{'content': '正在学英语'}], 'l3_summary': '',
     }))))

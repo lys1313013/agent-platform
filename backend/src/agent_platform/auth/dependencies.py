@@ -5,12 +5,12 @@ from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_platform.auth.jwt_handler import TokenExpiredError, TokenPayload, decode_token
 from agent_platform.db import User
-from agent_platform.db.connection import get_db, set_db_user
+from agent_platform.db.connection import bind_transaction_user, get_db
 
 security = HTTPBearer()
 
@@ -57,12 +57,19 @@ async def authenticate_access_token(raw: str, db: AsyncSession) -> User:
         user_id = UUID(payload.sub)
     except ValueError as e:
         raise HTTPException(status_code=401, detail="Invalid token") from e
-    user = await db.scalar(select(User).where(
+    query = select(User).where(
         User.id == user_id, User.is_active, User.credential_version == payload.ver,
-    ))
+    ).execution_options(populate_existing=True)
+    postgres = db.get_bind().dialect.name == "postgresql"
+    if postgres:
+        # Only a matching, active row sets the transaction-local RLS identity.
+        # Keep tenant authorization separate from identity authentication.
+        query = query.add_columns(func.set_config("app.current_user_id", cast(User.id, String), True))
+    user = await db.scalar(query)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found or inactive")
-    await set_db_user(db, user.id)
+    if postgres:
+        bind_transaction_user(db, user.id)
     return user
 
 

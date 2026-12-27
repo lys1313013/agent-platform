@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -17,12 +17,20 @@ class ExecutionAccessError(ValueError):
     """Execution ownership or membership is no longer valid."""
 
 
+def _active_memberships(user_id: UUID):
+    return (
+        select(User)
+        .join(TenantMembership, TenantMembership.user_id == User.id)
+        .join(Tenant, Tenant.id == TenantMembership.tenant_id)
+        .where(User.id == user_id, User.is_active, Tenant.is_active)
+    )
+
+
 async def require_execution_user(db: AsyncSession, user_id: UUID, tenant_id: UUID) -> User:
     """Check actual membership, without changing the user's UI selection."""
     user = await db.scalar(
-        select(User).options(joinedload(User.tenant)).join(TenantMembership, TenantMembership.user_id == User.id)
-        .join(Tenant, Tenant.id == TenantMembership.tenant_id)
-        .where(User.id == user_id, User.is_active, Tenant.id == tenant_id, Tenant.is_active)
+        _active_memberships(user_id).where(Tenant.id == tenant_id)
+        .options(joinedload(User.tenant))
         .execution_options(populate_existing=True)
     )
     if user is None:
@@ -32,15 +40,17 @@ async def require_execution_user(db: AsyncSession, user_id: UUID, tenant_id: UUI
 
 async def require_agent_tenant(db: AsyncSession, user_id: UUID, agent_id: UUID) -> UUID:
     """Resolve an owned execution object, never the user's mutable UI tenant."""
-    from sqlalchemy import or_
-
-    tenant_id = await db.scalar(select(Agent.tenant_id).where(
+    # Check the agent and membership in the same snapshot. No UI tenant lookup.
+    member = _active_memberships(user_id).where(Tenant.id == Agent.tenant_id).exists()
+    row = (await db.execute(select(Agent.tenant_id, member).where(
         Agent.id == agent_id, Agent.is_active,
         or_(Agent.visibility == "tenant", Agent.created_by == user_id),
-    ))
-    if tenant_id is None:
+    ))).one_or_none()
+    if row is None:
         raise ExecutionAccessError("智能体不存在、已停用或无权访问")
-    await require_execution_user(db, user_id, tenant_id)
+    tenant_id, has_access = row
+    if not has_access:
+        raise ExecutionAccessError("用户已停用、租户已停用或用户已不属于执行租户")
     return tenant_id
 
 

@@ -86,8 +86,9 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
-    async def audit_admin_mutation(request, call_next):
-        """Record every mutating admin request without storing credentials."""
+    async def api_diagnostics(request, call_next):
+        """Report time to response headers and audit admin mutations."""
+        started = time.perf_counter()
         response = await call_next(request)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/admin/"):
             user_id = getattr(request.state, "actor_id", None)
@@ -110,6 +111,10 @@ def create_app() -> FastAPI:
                             await db.commit()
                 except Exception:
                     logger.warning("audit_write_failed", path=request.url.path)
+        if request.scope["path"].startswith("/api/") and getattr(request.state, "actor_id", None):
+            # SSE bodies may stay open indefinitely. Only measure time to headers.
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            response.headers.append("Server-Timing", f"app;dur={elapsed_ms:.1f}")
         return response
 
     # Mount routers

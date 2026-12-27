@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import event, text
 from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import DisconnectionError, InvalidatePoolError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -36,16 +37,40 @@ def _set_transaction_user(
     connection.execute(_SET_RLS_USER, {"uid": session.info[_RLS_USER_KEY]})
 
 
+def bind_transaction_user(session: AsyncSession, user_id: UUID | str) -> None:
+    """Reapply the verified PostgreSQL identity when subsequent transactions start."""
+    session.info[_RLS_USER_KEY] = str(user_id)
+    if not event.contains(session.sync_session, "after_begin", _set_transaction_user):
+        event.listen(session.sync_session, "after_begin", _set_transaction_user)
+
+
 async def set_db_user(session: AsyncSession, user_id: UUID | str) -> None:
     """Bind an already authenticated user; this does not authorize tenant access."""
     if session.get_bind().dialect.name != "postgresql":
         return
-    session.info[_RLS_USER_KEY] = str(user_id)
-    if not event.contains(session.sync_session, "after_begin", _set_transaction_user):
-        event.listen(session.sync_session, "after_begin", _set_transaction_user)
-    # Authentication queries may already have opened this transaction, before
-    # the listener was installed. Set its identity immediately as well.
-    await session.execute(_SET_RLS_USER, {"uid": str(user_id)})
+    bind_transaction_user(session, user_id)
+    # For a fresh session after_begin will set it on the first SQL statement.
+    if session.in_transaction():
+        await session.execute(_SET_RLS_USER, {"uid": str(user_id)})
+
+
+def _ping_asyncpg(connection, record, proxy) -> None:
+    """Check every reused connection with a single simple-protocol round trip."""
+    # Pool record info is cleared whenever the physical connection is replaced.
+    if not record.info.get("aio_checked_out"):
+        record.info["aio_checked_out"] = True
+        return
+    try:
+        # With no parameters asyncpg.execute uses a simple query. It needs
+        # neither a prepared statement nor a separate BEGIN and ROLLBACK.
+        connection.run_async(lambda driver: driver.execute("SELECT 1", timeout=8))
+    except Exception as error:
+        if connection.driver_connection.is_closed():
+            # Ask SQLAlchemy to replace this connection and older pooled ones.
+            raise InvalidatePoolError() from error
+        if isinstance(error, OSError):
+            raise DisconnectionError() from error
+        raise
 
 
 def get_engine() -> AsyncEngine:
@@ -55,16 +80,19 @@ def get_engine() -> AsyncEngine:
         # asyncpg 和 psycopg 使用不同的连接超时参数。
         driver = make_url(settings.db.url).get_driver_name()
         connect_args = {"connect_timeout": 8} if driver == "psycopg" else {"timeout": 8}
-        _engine = create_async_engine(
+        engine = create_async_engine(
             settings.db.url,
             echo=settings.server.log_level == "DEBUG",
             pool_size=settings.db.pool_size,
             max_overflow=settings.db.max_overflow,
-            pool_pre_ping=True,
+            pool_pre_ping=driver != "asyncpg",
             # 外部 DB 不可达时快速失败而非无限挂起：连接 + 连接池 checkout 各 8s 上限
             connect_args=connect_args,
             pool_timeout=8,
         )
+        if driver == "asyncpg":
+            event.listen(engine.sync_engine, "checkout", _ping_asyncpg)
+        _engine = engine
     return _engine
 
 

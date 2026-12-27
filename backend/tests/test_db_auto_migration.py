@@ -33,10 +33,12 @@ def test_engine_uses_configured_connection_pool(monkeypatch):
     monkeypatch.setenv("DATABASE_MAX_OVERFLOW", "0")
     monkeypatch.setattr(connection.settings, "db", DatabaseSettings())
     monkeypatch.setattr(connection, "_engine", None)
-    create_engine = Mock()
+    create_engine = Mock(wraps=connection.create_async_engine)
     monkeypatch.setattr(connection, "create_async_engine", create_engine)
 
-    assert connection.get_engine() is create_engine.return_value
+    engine = connection.get_engine()
+    assert connection.get_engine() is engine
+    create_engine.assert_called_once()
     assert create_engine.call_args.kwargs["pool_size"] == 4
     assert create_engine.call_args.kwargs["max_overflow"] == 0
 

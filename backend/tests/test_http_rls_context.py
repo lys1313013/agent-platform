@@ -9,10 +9,10 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from agent_platform.auth.dependencies import CurrentUser, DbSession
 from agent_platform.auth.jwt_handler import create_access_token
+from agent_platform.core.config import settings
 from agent_platform.db import connection
 from agent_platform.db.models import Base, MemoryVersion
 from agent_platform.interface.routes.memories import router
@@ -62,13 +62,12 @@ async def rls_http(engine, db_session, monkeypatch):
         await admin.execute(text(f'GRANT SELECT ON ALL TABLES IN SCHEMA public TO "{role}"'))
     # Use a real non-owner login: a SET ROLE issued by a connect hook can itself
     # be rolled back, accidentally returning to the test database's owner role.
-    runtime = create_async_engine(
-        engine.url.set(username=role, password=password), pool_size=1, max_overflow=0,
-    )
-
-    monkeypatch.setattr(connection, "_async_session_factory", async_sessionmaker(
-        runtime, expire_on_commit=False,
-    ))
+    role_url = engine.url.set(username=role, password=password)
+    monkeypatch.setattr(settings.db, "url", role_url.render_as_string(hide_password=False))
+    monkeypatch.setattr(settings.db, "pool_size", 1)
+    monkeypatch.setattr(settings.db, "max_overflow", 0)
+    monkeypatch.setattr(connection, "_engine", None)
+    monkeypatch.setattr(connection, "_async_session_factory", None)
     app = FastAPI()
     app.include_router(router)
     cancel_started = asyncio.Event()
@@ -115,7 +114,7 @@ async def rls_http(engine, db_session, monkeypatch):
             )
     finally:
         connection.current_user_id.reset(previous_context)
-        await runtime.dispose()
+        await connection.close_db()
         async with engine.begin() as admin:
             await admin.execute(text(f'DROP OWNED BY "{role}"'))
             await admin.execute(text(f'DROP ROLE "{role}"'))
@@ -146,6 +145,20 @@ async def test_http_rls_identity_survives_transaction_boundaries(rls_http):
         response = await env.client.get("/test/transactions", headers=auth(user_id))
         assert response.status_code == 200
         assert response.json() == [[str(env.memories[index])]] * 5
+
+
+async def test_concurrent_requests_share_one_connection_without_sharing_identity(rls_http):
+    env = rls_http
+    # Commit, rollback and savepoints interleave across requests on a single socket.
+    responses = await asyncio.gather(*(
+        env.client.get("/test/transactions", headers=auth(uid)) for uid in env.users * 3
+    ))
+    for index, response in enumerate(responses):
+        assert response.status_code == 200
+        assert response.json() == [[str(env.memories[index % 2])]] * 5
+    anonymous = await env.client.get("/test/anonymous")
+    assert anonymous.json()["identity"] in (None, "")
+    assert anonymous.json()["versions"] == []
 
 
 @pytest.mark.parametrize("outcome", ["commit", "exception", "cancel"])

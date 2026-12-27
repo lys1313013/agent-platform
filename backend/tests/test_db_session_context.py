@@ -48,3 +48,37 @@ async def test_user_context_does_not_leak_after_transaction(monkeypatch, driver,
         await generator.aclose()
         connection.current_user_id.reset(token)
         await engine.dispose()
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("driver", ["asyncpg", "psycopg"])
+async def test_checkout_checks_reused_connections_and_replaces_dead_ones(monkeypatch, driver):
+    url = make_url(settings.db.url).set(drivername=f"postgresql+{driver}")
+    monkeypatch.setattr(settings.db, "url", url.render_as_string(hide_password=False))
+    monkeypatch.setattr(settings.db, "pool_size", 1)
+    monkeypatch.setattr(connection, "_engine", None)
+    engine = connection.get_engine()
+    try:
+        async with engine.connect() as first:
+            original = (await first.get_raw_connection()).driver_connection
+            pid = await first.scalar(text("SELECT pg_backend_pid()"))
+
+        checks = []
+        if driver == "asyncpg":
+            original.add_query_logger(lambda entry: checks.append(entry.query))
+        async with engine.connect() as reused:
+            assert (await reused.get_raw_connection()).driver_connection is original
+            if driver == "asyncpg":
+                assert not original.is_in_transaction()
+            assert await reused.scalar(text("SELECT pg_backend_pid()")) == pid
+        if driver == "asyncpg":
+            assert checks[0] == "SELECT 1"
+            assert checks.count("SELECT 1") == 1
+
+        # Close only this test's idle socket and require a transparent reconnect.
+        await original.close()
+        async with engine.connect() as replaced:
+            assert await replaced.scalar(text("SELECT pg_backend_pid()")) != pid
+            assert await replaced.scalar(text("SELECT current_setting('app.current_user_id', true)")) in (None, "")
+    finally:
+        await engine.dispose()
