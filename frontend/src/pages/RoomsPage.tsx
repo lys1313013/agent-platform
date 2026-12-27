@@ -183,7 +183,7 @@ function RoomChat({ id, agents, onChanged, onDeleted }: {
         </div>
         <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm text-muted-foreground" title={room.goal}>{room.goal}</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          {members.map(m => <Tooltip key={m.id} title={m.description}><Tag className="inline-flex items-center gap-1" color={m.available ? 'blue' : 'default'}>{getAgentIcon(m.icon || 'robot', undefined, 14)}{m.name}{m.id === room.default_member_id ? ' · 默认' : ''}{!m.available ? ' · 不可用' : ''}</Tag></Tooltip>)}
+          {members.map(m => <Tooltip key={m.id} title={m.description}><Tag className="inline-flex items-center gap-1" color={m.available ? 'blue' : 'default'}>{getAgentIcon(m.icon || 'robot', 'text-black dark:text-white', 14)}{m.name}{m.id === room.default_member_id ? ' · 默认' : ''}{!m.available ? ' · 不可用' : ''}</Tag></Tooltip>)}
         </div>
       </header>
       {connection === 'retrying' && <Alert type="warning" title="连接中断，正在重连。已提交的任务继续执行，请勿重复发送。" />}
@@ -210,7 +210,7 @@ function RoomChat({ id, agents, onChanged, onDeleted }: {
             return <article key={msg.id} id={`room-message-${msg.id}`} className="scroll-mt-4">
               {msg.role === 'system' ? <p className="text-center text-xs text-muted-foreground">{msg.content}</p> : <>
                 <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-                  {getAgentIcon(msg.icon || 'robot', 'text-primary', 16)}<strong>{msg.name}</strong>
+                  {getAgentIcon(msg.icon || 'robot', 'text-black dark:text-white', 16)}<strong>{msg.name}</strong>
                   {msg.role === 'assistant' && <Tag color={msg.status === 'failed' ? 'error' : msg.status === 'completed' ? 'success' : 'processing'}>{STATUS[msg.status] || msg.status}</Tag>}
                   <span className="text-xs text-muted-foreground">#{msg.sequence}</span>
                   {task && <span className="text-xs text-muted-foreground">Token：{task.token_usage?.total_tokens ?? '未知'}{task.duration_ms != null ? ` · ${(task.duration_ms / 1000).toFixed(1)} 秒` : ''}</span>}

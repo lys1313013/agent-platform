@@ -47,7 +47,7 @@ export default function PortalAgentListPage() {
                 className="group flex flex-col rounded-2xl border border-border bg-card p-5 text-left transition-all hover:border-primary/30 hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
               >
                 <div className="mb-3 flex items-center gap-3">
-                  <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl bg-primary/10 text-2xl">
+                  <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl bg-black text-2xl text-white dark:bg-white dark:text-black">
                     {getAgentIcon(agent.icon)}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-base font-semibold text-foreground group-hover:text-primary transition-colors">

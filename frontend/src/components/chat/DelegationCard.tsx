@@ -69,7 +69,7 @@ export default function DelegationCard({ delegation }: Props) {
         onClick={() => setExpanded(!expanded)}
       >
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-base">{icon}</span>
+          <span className="text-base text-black dark:text-white">{icon}</span>
           <span className="text-sm font-medium">
             委派给「{delegation.child_agent_name}」
           </span>

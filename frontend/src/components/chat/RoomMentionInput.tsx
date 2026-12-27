@@ -73,7 +73,7 @@ export default function RoomMentionInput({ value, onChange, candidates, onSend, 
         className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left ${highlighted === i ? 'bg-primary/10' : 'hover:bg-muted'}`}
         onMouseDown={event => event.preventDefault()} onClick={() => pick(candidate)} onMouseEnter={() => setActiveIndex(i)}
       >
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center text-black dark:text-white">
           {candidate.id === ALL_MEMBERS ? <TeamOutlined /> : getAgentIcon(candidate.icon || 'robot', undefined, 17)}
         </span>
         <span className="min-w-0 truncate text-sm">{candidate.label}</span>

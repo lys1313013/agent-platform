@@ -37,10 +37,10 @@ export default function PortalAgentSwitcher({ agentId, agentName, disabled, onSe
   } else {
     items = agents.map(({ id, name, icon }) => ({
       key: id,
-      icon: getAgentIcon(icon, undefined, 16),
+      icon: getAgentIcon(icon, 'text-black dark:text-white', 16),
       label: <span className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
-        {id === agentId && <CheckOutlined aria-hidden="true" className="shrink-0 text-primary" />}
+        {id === agentId && <CheckOutlined aria-hidden="true" className="shrink-0 text-black dark:text-white" />}
       </span>,
     }));
   }
