@@ -18,8 +18,8 @@ async function serveWebRequest(req, res) {
   return res.writeHead(200, { 'Content-Type': assetTypes[path.extname(file)] ?? 'application/octet-stream' }).end(body);
 }
 
-test('local settings recover an offline server, open the configured site, and remember it after restart', async t => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'aio-desktop-server-test-'));
+test('local settings recover an offline server and an upgrade preserves its address and session', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agent-desktop-server-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const defaultOrigin = 'http://localhost:18100';
   let login;
@@ -42,22 +42,27 @@ test('local settings recover an offline server, open the configured site, and re
   await cp('.desktop', bundle, { recursive: true });
   const manifestPath = path.join(bundle, 'package.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  assert.equal(manifest.productName, 'Agent Platform');
+  assert.equal(manifest.name, 'agent-platform');
+  assert.equal(manifest.description, 'Agent Platform 桌面客户端');
   await writeFile(manifestPath, JSON.stringify({ ...manifest, backendOrigin: defaultOrigin }));
-  const profile = path.join(dir, 'profile');
-  const launch = () => electron.launch({ args: [bundle, '--user-data-dir=' + profile] });
+  const profile = path.join(dir, 'AIO Agent Platform');
+  const launch = dataDir => electron.launch({ args: [bundle, '--user-data-dir=' + dataDir] });
   const saveAddress = page => page.getByRole('button', { name: '保存并连接' }).click();
   const serverAddress = page => page.getByRole('textbox', { name: '服务器地址' });
   const storageKey = 'desktop-server-test';
 
-  const app = await launch();
+  const app = await launch(profile);
   try {
+    assert.equal(await app.evaluate(({ app }) => app.getName()), 'Agent Platform');
     const page = await t.waitFor(() => {
-      const localSettings = app.windows().find(window => window.url().startsWith('aio://desktop/'));
+      const localSettings = app.windows().find(window => window.url().startsWith('agent-platform://desktop/'));
       assert.ok(localSettings);
       return localSettings;
     });
     await page.getByText('暂时无法打开服务器网页。请检查服务地址和网络后重试。').waitFor();
     await page.evaluate(key => localStorage.setItem(key, 'default-server'), storageKey);
+    assert.equal(await page.evaluate(() => typeof globalThis.agentDesktop), 'undefined');
     assert.equal(await page.evaluate(() => typeof globalThis.aioDesktop), 'undefined');
     assert.equal(await serverAddress(page).inputValue(), defaultOrigin);
     await serverAddress(page).fill(selectedOrigin + '/api');
@@ -70,7 +75,9 @@ test('local settings recover an offline server, open the configured site, and re
     const switchedPage = await switchedWindow;
     await switchedPage.getByPlaceholder('alice').waitFor();
     assert.equal(switchedPage.url(), selectedOrigin + '/login');
-    assert.equal(await switchedPage.evaluate(() => typeof globalThis.aioDesktopSettings), 'undefined');
+    assert.equal(await switchedPage.evaluate(() => typeof globalThis.agentDesktopSettings), 'undefined');
+    assert.equal(await switchedPage.evaluate(() => typeof globalThis.agentDesktop?.notifyChatComplete), 'function');
+    assert.equal(await switchedPage.evaluate(() => typeof globalThis.aioDesktop?.notifyChatComplete), 'function');
     assert.equal(page.isClosed(), true);
     assert.equal(await switchedPage.evaluate(key => localStorage.getItem(key), storageKey), null);
 
@@ -86,8 +93,21 @@ test('local settings recover an offline server, open the configured site, and re
     await app.close();
   }
 
-  const restartedApp = await launch();
+  // Simulate the renamed app's first launch without touching the host's profiles.
+  await writeFile(path.join(bundle, 'upgrade.mjs'), `
+    import { app } from 'electron';
+    import path from 'node:path';
+    app.setPath('appData', path.dirname(app.getAppPath()));
+    app.commandLine.removeSwitch('user-data-dir');
+    await import('./main.mjs');
+  `);
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, main: 'upgrade.mjs', backendOrigin: defaultOrigin }));
+  const restartedApp = await launch(path.join(dir, manifest.productName));
   try {
+    for (const key of ['userData', 'sessionData']) {
+      const location = await restartedApp.evaluate(({ app }, key) => app.getPath(key), key);
+      assert.equal(path.basename(location), path.basename(profile));
+    }
     const page = await restartedApp.firstWindow();
     await page.getByPlaceholder('alice').waitFor();
     assert.equal(page.url(), selectedOrigin + '/login');
@@ -104,7 +124,7 @@ test('local settings recover an offline server, open the configured site, and re
 });
 
 test('the installed shell supports same-origin login, navigation, and chat completion notifications', async t => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'aio-desktop-test-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'agent-desktop-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const server = createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -211,8 +231,12 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     const clickNotification = () => app.evaluate(() => globalThis.chatNotifications.at(-1).emit('click'));
     const window = await app.browserWindow(page);
     await page.goto(chatUrl);
-    await app.evaluate(({ app }) => app.focus());
-    await window.evaluate(window => window.focus());
+
+    async function focusChat() {
+      await app.evaluate(({ app }) => app.focus());
+      await window.evaluate(window => window.focus());
+      await t.waitFor(async () => assert.equal(await window.evaluate(window => window.isFocused()), true));
+    }
 
     const composer = page.getByPlaceholder('输入你的问题，或分享一个想法…');
     const switcher = (item) => page.getByRole('button', { name: `切换智能体：${item.name}` });
@@ -247,7 +271,7 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     }
 
     await send('留在原对话');
-    assert.equal(await window.evaluate(window => window.isFocused()), true);
+    await focusChat();
     completeTurn('当前对话中的回复');
     await page.getByText('当前对话中的回复', { exact: true }).waitFor();
     assert.equal(await page.getByText('智能体已回复', { exact: true }).count(), 0);
@@ -256,7 +280,7 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     await send('切换到其他页面');
     await page.getByRole('button', { name: '智能体平台' }).click();
     await page.waitForURL(backendOrigin + '/portal');
-    await window.evaluate(window => window.focus());
+    await focusChat();
     completeTurn('离开对话后的回复');
     await t.waitFor(async () => assert.equal(await app.evaluate(() => globalThis.chatCompletions), 2));
     assert.equal(await page.getByRole('button', { name: '查看对话' }).count(), 0);
@@ -275,6 +299,7 @@ test('the installed shell supports same-origin login, navigation, and chat compl
     await t.waitFor(async () => assert.equal(await window.evaluate(window => window.isFocused()), false));
     completeTurn('另一个窗口前台时的回复');
     await t.waitFor(async () => assert.equal(await countNotifications(), 1), { timeout: 5000 });
+    assert.equal(await app.evaluate(() => globalThis.chatNotifications[0].title), 'Agent Platform');
     await clickNotification();
     await page.waitForURL(chatUrl);
     await page.getByText('另一个窗口前台时的回复', { exact: true }).waitFor();

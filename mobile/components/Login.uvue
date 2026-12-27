@@ -4,7 +4,7 @@
       <view class="split">
         <view class="row">
           <view class="logo center"><Icon name="bot" inverse :size="29" /></view>
-          <text class="heading gap">AIO 智能体</text>
+          <text class="heading gap">{{ appName }}</text>
         </view>
         <view class="row">
           <view class="icon-btn" v-bind="attrs('切换主题')" @click="dark = !dark"><Icon name="moon" /></view>
@@ -41,6 +41,7 @@
 </template>
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { name as appName } from '../manifest.json'
 import { defaultServer, login, message, server, web } from '../services/http.ts'
 import { attrs, dark } from '../common/ui.ts'
 import Field from './Field.uvue'

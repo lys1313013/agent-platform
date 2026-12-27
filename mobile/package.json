@@ -1,8 +1,8 @@
 {
-  "name": "aio-agent-mobile",
+  "name": "agent-platform-mobile",
   "type": "module",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.0.8",
   "scripts": {
     "dev": "node scripts/uni.mjs web --dev",
     "build": "node scripts/uni.mjs web",

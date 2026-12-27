@@ -41,6 +41,7 @@ try {
   copyFileSync(join(template,'app.gradle'), join(host,'app/build.gradle'))
   copyFileSync(join(template,'AndroidManifest.xml'), join(main,'AndroidManifest.xml'))
   cpSync(join(template,'res'), join(main,'res'), { recursive:true })
+  // uni-app 按 AppID 隔离存储。改展示名称时沿用旧 ID，保留服务地址、主题和收藏。
   manifest.id ||= '__UNI__AIOAGENT'
   if (!/^__UNI__\w+$/.test(manifest.id)) throw Error('无效的 AppID')
   const www = join(main, 'assets/apps', manifest.id, 'www')
@@ -53,7 +54,11 @@ try {
     env: { ...process.env, ANDROID_HOME:android, ANDROID_SDK_ROOT:android, UNI_VAPOR_SDK:sdk } })
   const apk = join(host,'app/build/outputs/apk/debug/app-debug.apk')
   execFileSync(join(tools,'apksigner'), ['verify',apk])
-  const output = join(root, 'unpackage/aio-agent-mobile-debug.apk')
+  const badging = execFileSync(join(tools, 'aapt'), ['dump', 'badging', apk], { encoding: 'utf8' })
+  if (!badging.split(/\r?\n/).includes(`application-label:'${manifest.name}'`)) {
+    throw Error('APK 应用名称与 manifest.json 不一致')
+  }
+  const output = join(root, 'unpackage/agent-platform-mobile-debug.apk')
   copyFileSync(apk, output)
-  console.log('Android 调试包已通过签名检查', output)
+  console.log('Android 调试包已通过签名和应用名称检查', manifest.name, output)
 } finally { rmSync(lock, { recursive:true, force:true }) }

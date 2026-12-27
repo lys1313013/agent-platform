@@ -2,12 +2,13 @@ import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, session
 import type { MenuItemConstructorOptions } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { rename, rm, stat, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { normalizeBackendOrigin } from './server-origin.mjs';
 
-const settingsEntry = 'aio://desktop/';
+const settingsScheme = 'agent-platform';
+const settingsEntry = `${settingsScheme}://desktop/`;
 const settingsPartition = 'desktop-settings';
 const settingsPolicy = [
   "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
@@ -17,8 +18,22 @@ const conversationPath = /^\/(?:(?:portal\/)?agents\/[\w-]+\/)?chat\/[\w-]+\/?$/
 const activeNotifications = new Set<Notification>();
 const serverWindows = new Map<BrowserWindow, string>();
 const root = path.join(app.getAppPath(), 'dist');
-const manifest = JSON.parse(readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')) as { backendOrigin: unknown };
+const manifest = JSON.parse(readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')) as {
+  appId: string; backendOrigin: unknown;
+};
 const defaultBackendOrigin = normalizeBackendOrigin(manifest.backendOrigin) ?? 'http://localhost:1717';
+
+// Electron derives both paths from the product name. Reuse existing profiles in
+// place before creating any sessions. Never override an explicit profile.
+const previousProfile = path.join(app.getPath('appData'), 'AIO Agent Platform');
+function hasDesktopData(profile: string) {
+  return existsSync(path.join(profile, 'desktop-server.json')) || existsSync(path.join(profile, 'Partitions'));
+}
+if (!app.commandLine.hasSwitch('user-data-dir') && !hasDesktopData(app.getPath('userData')) && hasDesktopData(previousProfile)) {
+  app.setPath('userData', previousProfile);
+  app.setPath('sessionData', previousProfile);
+}
+
 const serverSettingsPath = path.join(app.getPath('userData'), 'desktop-server.json');
 let backendOrigin = readBackendOrigin();
 let settingsWindow: BrowserWindow | undefined;
@@ -37,7 +52,7 @@ function readBackendOrigin() {
 }
 
 protocol.registerSchemesAsPrivileged([{
-  scheme: 'aio', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  scheme: settingsScheme, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
 }]);
 
 async function serveSettings(request: Request): Promise<Response> {
@@ -83,7 +98,7 @@ function openSettings(failed = false) {
     webPreferences: {
       partition: settingsPartition, sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(app.getAppPath(), 'preload.cjs'),
-      additionalArguments: ['--aio-settings-origin=' + backendOrigin],
+      additionalArguments: ['--agent-settings-origin=' + backendOrigin],
     },
   });
   settingsWindow = window;
@@ -111,7 +126,7 @@ async function openServerWindow(origin: string, url = origin): Promise<boolean> 
     webPreferences: {
       partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(app.getAppPath(), 'preload.cjs'),
-      additionalArguments: ['--aio-server-origin=' + origin],
+      additionalArguments: ['--agent-server-origin=' + origin],
     },
   });
   serverWindows.set(window, origin);
@@ -206,7 +221,7 @@ ipcMain.on('chat:completed', (event, pathname: unknown) => {
   };
   if (!Notification.isSupported()) return fallback();
 
-  const notification = new Notification({ title: 'AIO Agent Platform', body: '智能体已回复，点击查看对话。' });
+  const notification = new Notification({ title: app.getName(), body: '智能体已回复，点击查看对话。' });
   activeNotifications.add(notification);
   const release = () => { activeNotifications.delete(notification); };
   notification.once('close', release);
@@ -229,9 +244,9 @@ ipcMain.on('chat:completed', (event, pathname: unknown) => {
 });
 
 app.whenReady().then(() => {
-  if (process.platform === 'win32') app.setAppUserModelId('dev.aio.agentplatform');
+  if (process.platform === 'win32') app.setAppUserModelId(manifest.appId);
   const localSession = session.fromPartition(settingsPartition);
-  localSession.protocol.handle('aio', serveSettings);
+  localSession.protocol.handle(settingsScheme, serveSettings);
   localSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
   const settingsItem: MenuItemConstructorOptions = {
     id: 'server-settings', label: '服务器地址…', accelerator: 'CmdOrCtrl+,', click: () => openSettings(),

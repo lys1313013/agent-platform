@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Alert, Button, Form, Input, Typography } from 'antd';
 
-export default function DesktopServerSettings({ settings }: { settings: NonNullable<Window['aioDesktopSettings']> }) {
+export default function DesktopServerSettings({ settings }: { settings: NonNullable<Window['agentDesktopSettings']> }) {
   const inputId = useId();
   const [address, setAddress] = useState(settings.backendOrigin);
   const [saving, setSaving] = useState(false);

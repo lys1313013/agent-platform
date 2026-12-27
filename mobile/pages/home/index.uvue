@@ -3,7 +3,7 @@
     'mono-light': monochrome && !dark, 'mono-dark': monochrome && dark }">
     <Login v-if="!signedIn" @settings="settingsOpen = true" />
     <view v-else-if="!profile" class="grow wrap">
-      <text class="title mt24">AIO 智能体</text>
+      <text class="title mt24">{{ appName }}</text>
       <State :loading="checking" :error="failure" @retry="start" />
       <text v-if="!checking" class="link align" @click="logout">返回登录</text>
     </view>
@@ -57,6 +57,7 @@
 </template>
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { name as appName } from '../../manifest.json'
 import { onBackPress, onPageHide, onPageShow } from '@dcloudio/uni-app'
 import { api, epoch, loadProfile, logout, signedIn, profile, message } from '../../services/http.ts'
 import { attrs, dark, notice } from '../../common/ui.ts'

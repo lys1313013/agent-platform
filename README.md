@@ -115,13 +115,13 @@ cd frontend
 pnpm run desktop:start
 ```
 
-构建当前操作系统的安装包时，可以预设首次使用的服务地址。PowerShell 中先设置 `$env:AIO_DESKTOP_SERVER_URL`，再运行打包命令。
+构建当前操作系统的安装包时，可以预设首次使用的服务地址。PowerShell 中先设置 `$env:DESKTOP_SERVER_URL`，再运行打包命令。
 
 ```bash
-AIO_DESKTOP_SERVER_URL=https://agent.example.com pnpm run desktop:build
+DESKTOP_SERVER_URL=https://agent.example.com pnpm run desktop:build
 ```
 
-安装包位于 `frontend/release/`。macOS 生成 DMG，Windows 生成 NSIS 安装程序，Linux 生成 AppImage。
+桌面应用名为 `Agent Platform`，安装包位于 `frontend/release/`。macOS 生成 DMG，Windows 生成 NSIS 安装程序，Linux 生成 AppImage。升级时如已有旧版服务器设置或登录数据，且新版尚未保存这些数据，应用会继续使用原数据目录。显式指定的 `--user-data-dir` 始终优先。
 
 ### 其他命令
 

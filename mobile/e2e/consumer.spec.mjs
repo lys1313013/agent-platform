@@ -79,6 +79,8 @@ test('H5 登录注册使用同源接口，忽略原生服务配置', async ({ pa
   const data = await fixture(page)
   await page.goto('/')
   await expect(page.locator('input')).toHaveCount(2)
+  await expect(page).toHaveTitle('智能体平台')
+  await expect(text(page, '智能体平台')).toBeVisible()
   await expect(text(page, '服务地址')).toHaveCount(0)
   await text(page, '注册账号').click()
   await expect(page.locator('input')).toHaveCount(3)

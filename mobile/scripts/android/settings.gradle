@@ -14,5 +14,5 @@ dependencyResolutionManagement {
         maven { url = uri('https://jitpack.io') }
     }
 }
-rootProject.name = 'aio-agent-mobile'
+rootProject.name = 'agent-platform-mobile'
 include ':app'

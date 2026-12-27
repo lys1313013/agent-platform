@@ -1,15 +1,19 @@
 declare global {
   interface Window {
-    aioDesktopSettings?: {
+    agentDesktopSettings?: {
       readonly backendOrigin: string;
       saveBackendOrigin: (address: string) => Promise<string | null>;
     };
-    aioDesktop?: {
+    agentDesktop?: {
       notifyChatComplete: (pathname: string) => void;
       onOpenChat: (navigate: (pathname: string) => void) => () => void;
       onChatNotice: (callback: (pathname: string) => void) => () => void;
     };
+    /** @deprecated Older desktop clients load the current web application. */
+    aioDesktop?: Window['agentDesktop'];
   }
 }
 
-export {};
+export function getDesktopBridge() {
+  return window.agentDesktop ?? window.aioDesktop;
+}

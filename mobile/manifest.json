@@ -1,9 +1,9 @@
 {
-  "name": "AIO 智能体",
+  "name": "智能体平台",
   "appid": "",
-  "description": "AIO 智能体移动端",
-  "versionName": "1.0.7",
-  "versionCode": 107,
+  "description": "智能体平台移动端",
+  "versionName": "1.0.8",
+  "versionCode": 108,
   "vueVersion": "3",
   "uni-app-x": { "vapor": true, "styleIsolationVersion": "2" },
   "uniStatistics": { "enable": false },
@@ -15,7 +15,7 @@
     "distribute": { "modules": { "uni-actionSheet": {}, "uni-modal": {} } }
   },
   "web": {
-    "title": "AIO 智能体",
+    "title": "智能体平台",
     "router": { "mode": "hash" },
     "devServer": {
       "port": 1718,

@@ -1,4 +1,4 @@
-# AIO 智能体移动端
+# 智能体平台移动端
 
 面向平台成员的消费端。采用 uni-app x 蒸汽模式、Vue 3、TypeScript、`.uvue` 和 pnpm。H5、Android 和 iOS 共用页面，直接访问现有 FastAPI 服务。智能体列表及详情只读取脱敏的 `/api/portal/agents` 接口。
 
@@ -25,7 +25,7 @@ pnpm build:apk
 ```
 
 - 前两条命令分别编译原生资源到 `unpackage/dist/build/app-android/` 和 `unpackage/dist/build/app-ios/`。
-- 最后一条命令重新编译 Android 资源，用离线 SDK 组装并检查调试签名，生成 `unpackage/aio-agent-mobile-debug.apk`。调试包应用 ID 为 `top.aiolife.agentmobile`，支持 ARM64、Android 7.0 及以上。已缓存 Gradle 依赖时可用 `pnpm build:apk --offline`。
+- 最后一条命令重新编译 Android 资源，用离线 SDK 组装并检查调试签名和应用名称，生成 `unpackage/agent-platform-mobile-debug.apk`。Android 桌面名称和登录页标题取自 `manifest.json` 的 `name`。调试包沿用应用 ID `top.aiolife.agentmobile`，支持 ARM64、Android 7.0 及以上。已缓存 Gradle 依赖时可用 `pnpm build:apk --offline`。
 - 打包依赖 JDK 17+、Android SDK 36 和 Build Tools 36.0.0。默认 SDK 目录分别为 `~/Android/sdk` 和 `~/Android/uni-app-x-vapor-5.39`，可通过 `ANDROID_HOME` 和 `UNI_VAPOR_SDK` 指定。Android 需要使用带 ICU 的运行库 `app-runtime-withicu-release.aar`。默认精简运行库不支持 Markdown 解析器的 Unicode 正则，可能在启动时退出。离线脚本已选用 ICU 版本。
 - App 默认连接 `https://agent.aiolife.top/api`。点登录页右上角齿轮或进入「我的 → 设置」可修改服务地址。输入域名会补齐 HTTPS 和 `/api`，点击「保存」后生效。选择「恢复默认」后还需保存。已保存的自定义地址在升级时保留，齿轮旁会显示蓝点。已登录时切换服务将提示退出当前账号，重新登录后使用新地址。H5 固定使用同源 `/api`。
 - Android 官方模拟器访问宿主机使用 `http://10.0.2.2:8100/api`。真机调试也可通过 `adb reverse tcp:8100 tcp:8100` 后填 `http://127.0.0.1:8100/api`。其他远程地址需使用 HTTPS。

@@ -12,6 +12,15 @@ const source = readFileSync(new URL('../unpackage/dist/build/' + target + '/app-
 const noop = () => {}
 const pass = value => value
 
+test(target + ' 发行配置与登录页使用统一的平台名称', () => {
+  const path = new URL('../unpackage/dist/build/' + target + '/manifest.json', import.meta.url)
+  const { name } = JSON.parse(readFileSync(path, 'utf8'))
+  assert.equal(name, '智能体平台')
+  const { components, texts } = createRuntime()
+  components['components/Login.uvue'].setup({}, { emit: noop })()
+  assert.ok(texts.includes(name))
+})
+
 test(target + ' 原生包包含操作菜单和确认弹窗', () => {
   const path = new URL('../unpackage/dist/build/' + target + '/manifest.json', import.meta.url)
   const modules = JSON.parse(readFileSync(path, 'utf8'))[target].distribute.modules

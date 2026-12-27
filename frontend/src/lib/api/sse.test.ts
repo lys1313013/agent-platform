@@ -99,11 +99,11 @@ describe('stream API adapters', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('tracks desktop completion after the page detaches and the connection drops', async () => {
+  it.each(['agentDesktop', 'aioDesktop'])('tracks %s completion after the page detaches and the connection drops', async bridge => {
     vi.useFakeTimers();
     try {
       const notifyChatComplete = vi.fn();
-      vi.stubGlobal('aioDesktop', { notifyChatComplete });
+      vi.stubGlobal(bridge, { notifyChatComplete });
       let source!: ReadableStreamDefaultController<Uint8Array>;
       vi.mocked(fetch)
         .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { source = controller; } })))

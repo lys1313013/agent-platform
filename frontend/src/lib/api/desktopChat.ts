@@ -1,4 +1,5 @@
 import { getAuthSignal } from '../authSession';
+import { getDesktopBridge } from '../desktop';
 import { openJsonEventStream, type EventStreamController, type StreamEvent } from './sse';
 
 export function openDesktopChatStream(
@@ -7,7 +8,7 @@ export function openDesktopChatStream(
   options: RequestInit,
   conversationPath?: string,
 ): EventStreamController {
-  const desktop = window.aioDesktop;
+  const desktop = getDesktopBridge();
   if (!desktop || !conversationPath) return openJsonEventStream(requestPath, onEvent, options);
 
   // A route change detaches the UI, while the original subscription can still see completion.

@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application android:name="io.dcloud.uniappxv.UniApplication" android:allowBackup="false" tools:replace="android:allowBackup"
-        android:icon="@drawable/launcher" android:label="AIO 智能体" android:networkSecurityConfig="@xml/network_config"
+        android:icon="@drawable/launcher" android:label="${agentAppName}" android:networkSecurityConfig="@xml/network_config"
         android:theme="@style/Theme.AppCompat.DayNight">
         <activity android:name="io.dcloud.uniappxv.UniAppActivity" android:exported="true"
             android:configChanges="orientation|keyboardHidden|screenSize|mcc|mnc|fontScale|keyboard|smallestScreenSize|screenLayout|uiMode"
