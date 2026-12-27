@@ -1,5 +1,6 @@
 <template>
-  <view class="screen" :class="{ night: dark, paper: !signedIn }">
+  <view class="screen" :class="{ night: dark, paper: !signedIn,
+    'mono-light': monochrome && !dark, 'mono-dark': monochrome && dark }">
     <Login v-if="!signedIn" @settings="settingsOpen = true" />
     <view v-else-if="!profile" class="grow wrap">
       <text class="title mt24">AIO 智能体</text>
@@ -10,14 +11,15 @@
       <view class="wrap split head">
         <view class="grow">
           <text class="title">{{ tabs[tab].label }}</text>
-          <text class="hint single mt4">{{ profile.tenant_name || '请选择可用租户' }}</text>
+          <text v-if="tab !== 0" class="hint single mt4">{{ profile.tenant_name || '请选择可用租户' }}</text>
         </view>
-        <view v-if="tab !== 3" class="icon-btn" hover-class="pressed" :hover-start-time="0" v-bind="attrs('刷新')" @click="reload">
+        <text v-if="tab === 0 && refreshing" class="small">刷新中</text>
+        <view v-if="tab === 1 || tab === 2" class="icon-btn" hover-class="pressed" :hover-start-time="0" v-bind="attrs('刷新')" @click="reload">
           <text v-if="busy" class="small">刷新中</text>
           <Icon v-else name="refresh" :size="19" />
         </view>
         <view v-if="tab === 1" class="new icon-btn" v-bind="attrs('新建对话')" @click="choose(0)"><Icon name="plus" inverse /></view>
-        <view v-else-if="tab !== 3" class="identity center tap" v-bind="attrs('个人中心')" @click="choose(3)">
+        <view v-else-if="tab === 2" class="identity center tap" v-bind="attrs('个人中心')" @click="choose(3)">
           <text class="heading avatar-text">{{ (profile.display_name || profile.username).slice(0, 1).toUpperCase() }}</text>
         </view>
       </view>
@@ -72,6 +74,7 @@ import Icon from '../../components/Icon.uvue'
 
 const tabs = [{ label: '智能体', icon: 'agents' }, { label: '对话', icon: 'chat' }, { label: '任务', icon: 'tasks' }, { label: '我的', icon: 'me' }]
 const tab = ref(0), taskRevision = ref(0), checking = ref(false), failure = ref('')
+const monochrome = computed(() => signedIn.value && (tab.value === 0 || tab.value === 2))
 const visible = ref(false), visited = ref([true, false, false, false])
 const sessionsRefreshing = ref(false), tasksRefreshing = ref(false)
 const settingsOpen = ref(false)
@@ -94,7 +97,10 @@ function syncAgents() {
 }
 function choose(index: number) {
   if (!profile.value?.tenant_role && index !== 3) return notice('请先切换到可用租户')
-  if (index === tab.value) return
+  if (index === tab.value) {
+    if (index === 0 && !loading.value) reload()
+    return
+  }
   visited.value[index] = true
   tab.value = index
   syncAgents()

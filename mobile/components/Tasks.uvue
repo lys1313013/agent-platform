@@ -1,33 +1,44 @@
 <template>
   <view class="wrap">
     <view class="row mb16">
-      <text class="pill tap" :class="{ selected: !logs }" @click="show('')">我的任务</text>
-      <text class="pill tap ml6" :class="{ selected: logs }" @click="show('*')">执行记录</text>
+      <view class="filter-hit center tap" @click="show('')">
+        <text class="filter-label" :class="{ 'filter-active': !logs }">我的任务</text>
+      </view>
+      <view class="filter-hit center tap" @click="show('*')">
+        <text class="filter-label" :class="{ 'filter-active': logs }">执行记录</text>
+      </view>
     </view>
     <view v-if="filter" class="split mb8">
       <text class="hint grow single">{{ filter.name }}</text><text class="link" @click="show('*')">查看全部</text>
     </view>
     <State :loading="loading" :error="error" :empty="items.length ? '' : logs ? '暂无执行记录' : '暂无定时任务'" @retry="load()" />
     <view v-if="!loading">
-      <view v-for="entry in items" :key="entry.id" class="card" hover-class="pressed" :hover-start-time="0">
-        <view v-if="'is_active' in entry" class="tap" @click="show(entry.id, entry)">
-          <view class="split">
-            <text class="heading grow single">{{ entry.name }}</text>
-            <text class="hint" :class="{ good: entry.is_active }">{{ entry.is_active ? '已启用' : '已停用' }}</text>
+      <view v-for="entry in items" :key="entry.id" class="card task-card">
+        <view class="tap task-summary" hover-class="pressed" :hover-start-time="0" @click="toggle(entry.id)">
+          <view class="row">
+            <text class="heading grow mr8" :class="{ single: expanded !== entry.id }">{{ 'is_active' in entry ? entry.name : entry.job_name || filter?.name || '执行记录' }}</text>
+            <text v-if="'is_active' in entry" class="small badge" :class="{ ink: entry.is_active }">{{ entry.is_active ? '已启用' : '已停用' }}</text>
+            <text v-else class="small badge" :class="{ bad: !!entry.error, ink: entry.status === 'success' }">{{ statusText[entry.status] || entry.status }}</text>
+            <view class="chevron" :class="{ opened: expanded === entry.id }"><Icon name="right" :size="17" muted /></view>
           </view>
-          <text v-if="entry.message" class="body mt8">{{ entry.message }}</text>
-          <text class="hint mt12">{{ entry.cron_expr || dateText(entry.run_at) }}</text>
-          <view class="split mt8">
-            <text class="small">上次执行  {{ dateText(entry.last_run_at) }}</text><text class="hint brand">查看记录</text>
-          </view>
+          <text v-if="expanded !== entry.id" class="hint single mt8 preview">{{ preview(entry) }}</text>
         </view>
-        <view v-else class="tap" @click="expanded = expanded === entry.id ? '' : entry.id">
-          <view class="split">
-            <text class="body strong single grow">{{ entry.job_name || filter?.name || '执行记录' }}</text>
-            <text class="hint" :class="{ bad: !!entry.error, good: entry.status === 'success' }">{{ statusText[entry.status] || entry.status }}</text>
+        <view v-if="expanded === entry.id" class="task-detail rule">
+          <view v-if="'is_active' in entry">
+            <text v-if="entry.message" class="body detail-text" :selectable="true">{{ entry.message }}</text>
+            <text class="hint mt8">{{ entry.cron_expr ? '执行计划  ' + entry.cron_expr : '执行时间  ' + dateText(entry.run_at) }}</text>
+            <text class="hint mt4">上次执行  {{ dateText(entry.last_run_at) }}</text>
           </view>
-          <text class="hint mt8">{{ dateText(entry.started_at) }}</text>
-          <text v-if="entry.output || entry.error" class="body mt12" :class="{ single: expanded !== entry.id, bad: !!entry.error }">{{ entry.error || entry.output }}</text>
+          <view v-else>
+            <text class="hint">执行时间  {{ dateText(entry.started_at) }}</text>
+            <text v-if="entry.error" class="body detail-text mt8 bad" :selectable="true">{{ entry.error }}</text>
+            <text v-if="entry.output" class="body detail-text mt8" :selectable="true">{{ entry.output }}</text>
+            <text v-if="!entry.error && !entry.output" class="hint mt8">暂无输出</text>
+          </view>
+          <view class="split mt8">
+            <text class="link" @click="toggle(entry.id)">收起</text>
+            <text v-if="'is_active' in entry" class="link strong" @click="show(entry.id, entry)">查看记录</text>
+          </view>
         </view>
       </view>
       <text v-if="more && !error" class="link align" @click="load(true)">{{ paging ? '正在加载…' : '加载更多' }}</text>
@@ -40,6 +51,7 @@ import { api } from '../services/http.ts'
 import type { Page, Job, RecordItem } from '../types/api.ts'
 import { useTabList } from '../stores/list.ts'
 import { dateText, statusText } from '../common/ui.ts'
+import Icon from './Icon.uvue'
 import State from './State.uvue'
 defineOptions({ styleIsolation: 'app' })
 const props = defineProps<{ active: boolean; revision: number }>()
@@ -50,9 +62,37 @@ const { items, loading, error, paging, more, load, refreshing } = useTabList<Job
   return api<Page<Job | RecordItem>>('/cron-jobs' + path + 'limit=30&offset=' + offset)
 }, () => logs.value ? 'runs:' + (filter.value?.id || '*') : 'jobs')
 watch(refreshing, value => emit('refreshing', value))
+watch(() => props.active, active => { if (!active) expanded.value = '' })
+function preview(entry: Job | RecordItem) {
+  const job = 'is_active' in entry
+  const content = job ? entry.message : entry.error || entry.output
+  const brief = content?.trim().slice(0, 160).replace(/\s+/g, ' ')
+  if (brief) {
+    const chars = Array.from(brief)
+    return chars.length > 36 ? chars.slice(0, 36).join('') + '…' : brief
+  }
+  if (!job) return dateText(entry.started_at)
+  return entry.run_at ? '执行时间  ' + dateText(entry.run_at) : '上次执行  ' + dateText(entry.last_run_at)
+}
+function toggle(id: string) {
+  expanded.value = expanded.value === id ? '' : id
+}
 function show(id: string, job?: Job) {
+  expanded.value = ''
   filter.value = job || null
   logs.value = !!id
   void load()
 }
 </script>
+<style>
+.task-card { padding: 0; }
+.task-summary { padding: 16px; }
+.badge { padding: 3px 8px; border-radius: 8px; background-color: var(--soft); }
+.chevron { margin-left: 8px; transform: rotate(90deg); }
+.opened { transform: rotate(-90deg); }
+.preview { max-height: 20px; overflow: hidden; }
+.task-detail { margin: 0 16px; padding: 14px 0 4px; }
+/* #ifdef WEB */
+.detail-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* #endif */
+</style>

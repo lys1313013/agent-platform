@@ -81,6 +81,78 @@ test('expired metadata renders while revalidating and is purged on access revoca
   assert.equal(await chat.send({ message:'test', attachments:[] }), false)
 })
 
+const detail = id => ({
+  id, agent_id: 'a', source: 'chat', title: 'title-' + id, has_more_messages: true,
+  messages: [{ id: 'message-' + id, role: 'user', content: id }],
+})
+
+test('switching cancels late history and older-message effects, including errors', async () => {
+  await enter()
+  const deferred = []
+  uni.request = req => {
+    if (req.url.includes('before=') || req.url.includes('/sessions/slow?')) return deferred.push(req)
+    const id = req.url.match(/sessions\/([a-z]+)\?/)?.[1]
+    respond(req, id ? detail(id) : null)
+  }
+  const chat = useChat(() => {})
+  await chat.init('a', 'first')
+  const earlier = chat.older()
+  const slow = chat.init('a', 'slow')
+  assert.equal(chat.paging.value, false)
+  assert.deepEqual(chat.messages.value, [])
+  assert.equal(chat.title.value, '')
+  assert.equal(chat.more.value, false)
+  await chat.init('a', 'last')
+  assert.equal(deferred.length, 2)
+  respond(deferred[0], detail('first'))
+  respond(deferred[1], {}, 403)
+  await Promise.all([earlier, slow])
+  assert.deepEqual(chat.messages.value, detail('last').messages)
+  assert.equal(chat.title.value, 'title-last')
+  assert.equal(chat.loading.value, false)
+  assert.equal(chat.error.value, '')
+  assert.equal(chat.agent.value, agent)
+})
+
+test('the editor, uploads and queue belong to one session and are discarded on denial or disposal', async () => {
+  await enter()
+  let revoked = false
+  uni.request = req => {
+    const id = req.url.match(/sessions\/([a-z]+)\?/)?.[1]
+    respond(req, id ? { ...detail(id), browser_private: revoked && id === 'first' } : null)
+  }
+  const chat = useChat(() => {})
+  await chat.init('a', 'first')
+  chat.text.value = 'unfinished'
+  chat.photos.value.push({ key: 'upload' })
+  chat.queue.value.push({ message: 'next', attachments: [] })
+  chat.warning.value = 'old status'
+  chat.live.value = { role: 'assistant', content: 'old reply' }
+  chat.questions.value = [{ confirmation_id: 'q' }]
+  await chat.init('a', '')
+  assert.equal(chat.text.value, '')
+  assert.equal(chat.live.value, null)
+  assert.equal(chat.warning.value, '')
+  assert.deepEqual(chat.questions.value, [])
+  assert.deepEqual(chat.photos.value, [])
+  assert.deepEqual(chat.queue.value, [])
+  chat.text.value = 'unsent'
+  await chat.init('a', 'first')
+  assert.equal(chat.text.value, 'unfinished')
+  assert.equal(chat.photos.value[0].key, 'upload')
+  assert.equal(chat.queue.value[0].message, 'next')
+  revoked = true
+  await chat.init('a', 'first')
+  assert.match(chat.error.value, /不可用/)
+  assert.equal(chat.title.value, '')
+  assert.equal(chat.text.value, '')
+  assert.deepEqual(chat.photos.value, [])
+  assert.deepEqual(chat.queue.value, [])
+  chat.dispose()
+  await chat.init('a', '')
+  assert.equal(chat.text.value, '')
+})
+
 test('reusing an icon avoids repeated native encoding and keeps palettes separate', () => {
   let conversions = 0
   uni.arrayBufferToBase64 = bytes => { conversions++; return Buffer.from(bytes).toString('base64') }

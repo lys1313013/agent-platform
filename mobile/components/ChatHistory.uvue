@@ -1,0 +1,73 @@
+<template>
+  <Sheet v-if="active" :title="archived ? '已归档对话' : '历史对话'" fixed-list @close="emit('close')">
+    <template #filters>
+      <view class="row mb16">
+        <view class="field row grow">
+          <Icon name="search" :size="18" muted />
+          <Field v-model="keyword" class="grow gap query" :maxlength="512" confirm-type="search" placeholder="搜索对话" @confirm="search" />
+          <view v-if="keyword" class="icon-btn" v-bind="attrs('清空搜索')" @click="keyword = ''"><Icon name="close" :size="17" /></view>
+        </view>
+        <text class="link gap" @click="archived = !archived">{{ archived ? '返回最近' : '已归档' }}</text>
+      </view>
+    </template>
+    <State :loading="loading || looking" :error="error" :empty="empty" @retry="load()" />
+    <view v-for="row in visible" :key="row.id" class="history-row row tap" :class="{ current: row.id === session }"
+      hover-class="pressed" :hover-start-time="0" @click="emit('choose', row.id)">
+      <view class="grow">
+        <text class="body single" :class="{ strong: row.id === session }">{{ row.title || '新对话' }}</text>
+        <text class="small mt4">{{ row.is_pinned ? '置顶 · ' : '' }}{{ dateText(row.updated_at) }}</text>
+      </view>
+      <text v-if="row.id === session" class="hint ink strong gap">当前</text>
+    </view>
+    <text v-if="more && !error && !looking" class="link align" @click="load(true)">{{ paging ? '正在加载…' : visible.length ? '加载更多' : '查找更早的对话' }}</text>
+  </Sheet>
+</template>
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { attrs, dateText } from '../common/ui.ts'
+import { isChatSession, listSessions } from '../services/sessions.ts'
+import { useTabList } from '../stores/list.ts'
+import type { Session } from '../types/api.ts'
+import Field from './Field.uvue'
+import Icon from './Icon.uvue'
+import Sheet from './Sheet.uvue'
+import State from './State.uvue'
+defineOptions({ styleIsolation: 'app' })
+const props = defineProps<{ active: boolean; revision: number; agentId: string; session: string; currentArchived: boolean }>()
+const emit = defineEmits<{ close: []; choose: [id: string] }>()
+const keyword = ref(''), archived = ref(false)
+// Keep the original page size for pagination, even when a page contains archived rows.
+const { items, loading, error, more, paging, refreshing, load } = useTabList<Session>(props, async offset => ({
+  items: await listSessions(offset, keyword.value, props.agentId),
+}), () => props.agentId + ':' + keyword.value.trim())
+const visible = computed(() => items.value.filter(row => isChatSession(row, props.agentId) && row.is_archived === archived.value))
+// The server mixes archived and recent rows. Look ahead at most two more
+// pages if all loaded rows are hidden, then let the user request older ones.
+const looking = computed(() => props.active && !visible.value.length && more.value && !error.value
+  && (paging.value || items.value.length < 90))
+watch([looking, paging, refreshing], ([find, busy, reloading]) => {
+  if (find && !busy && !reloading) void load(true)
+})
+const empty = computed(() => visible.value.length ? '' : more.value ? '最近的记录中没有匹配的对话'
+  : keyword.value.trim() ? '没有匹配的对话' : archived.value ? '暂无归档对话' : '暂无历史对话')
+let timer: ReturnType<typeof setTimeout> | undefined
+function search() {
+  clearTimeout(timer)
+  if (props.active) void load()
+}
+watch(keyword, () => {
+  clearTimeout(timer)
+  if (props.active) timer = setTimeout(search, 300)
+})
+watch(() => props.active, open => {
+  if (open) archived.value = props.currentArchived
+  else { clearTimeout(timer); keyword.value = '' }
+})
+onUnmounted(() => clearTimeout(timer))
+</script>
+<style>
+.field { height: 44px; }
+.query { height: 44px; font-size: 15px; color: var(--ink); }
+.history-row { border-radius: 14px; padding: 11px 14px; margin-bottom: 2px; }
+.current { background-color: var(--soft); }
+</style>

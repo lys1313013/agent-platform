@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import type { Agent, Answer, History, Message, Photo, Question, Run, Session } from '../types/api.ts'
 import { api, ApiError, epoch, message } from '../services/http.ts'
+import { isChatSession } from '../services/sessions.ts'
 import { subscribe } from '../services/stream.ts'
 import { liveMessage, newTurn, reduce } from '../domain/events.ts'
 import { confirm, notice } from '../common/ui.ts'
@@ -10,11 +11,13 @@ export type Draft = { message: string; attachments: Photo[] }
 export function useChat(scroll: () => void) {
   const agent = shallowRef<Agent | null>(null)
   const session = ref(''), title = ref(''), error = ref(''), warning = ref('')
+  const archived = ref(false)
   const messages = shallowRef<Message[]>([]), live = shallowRef<Message | null>(null)
   const run = shallowRef<Run | null>(null), questions = shallowRef<Question[]>([])
   const loading = ref(true), paging = ref(false), more = ref(false)
   const streaming = ref(false), sending = ref(false), stopping = ref(false)
-  const queue = ref<Draft[]>([])
+  const text = ref(''), photos = ref<Photo[]>([]), queue = ref<Draft[]>([])
+  const drafts = new Map<string, Draft & { queue: Draft[] }>()
   const submitted = new Set<string>()
   const version = epoch.value
   let serial = 0, agentId = '', active = false
@@ -22,7 +25,12 @@ export function useChat(scroll: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let attempts = 0
   const current = (id: number) => active && serial === id && version === epoch.value
-  const history = (before = '') => api<History>('/sessions/' + session.value + '?message_limit=40' + (before ? '&before=' + before : ''))
+  async function history(before = '') {
+    const key = session.value
+    const detail = await api<History>('/sessions/' + key + '?message_limit=40' + (before ? '&before=' + before : ''))
+    if (detail.id !== key || !isChatSession(detail, agentId)) throw new ApiError(403, '')
+    return detail
+  }
 
   function pause() {
     active = false
@@ -33,15 +41,31 @@ export function useChat(scroll: () => void) {
     streaming.value = sending.value = stopping.value = paging.value = false
   }
 
+  function clearConversation() {
+    attempts = 0
+    title.value = warning.value = text.value = ''
+    archived.value = more.value = false
+    messages.value = []
+    live.value = null
+    run.value = null
+    questions.value = []
+    photos.value = []
+    queue.value = []
+  }
+
+  function dispose() {
+    pause()
+    drafts.clear()
+    submitted.clear()
+    clearConversation()
+  }
+
   function denied(err: unknown) {
     if (!(err instanceof ApiError) || ![403, 404].includes(err.status)) return false
     invalidatePortal()
     pause()
-    messages.value = []
-    live.value = null
-    questions.value = []
-    queue.value = []
-    agent.value = run.value = null
+    clearConversation()
+    agent.value = null
     loading.value = false
     error.value = '对话已不可用，请返回智能体列表'
     return true
@@ -92,9 +116,10 @@ export function useChat(scroll: () => void) {
         needsDetail ? api<Agent>('/portal/agents/' + agentId) : agent.value,
       ])
       if (!current(id)) return
-      if (detail.agent_id !== agentId || detail.source !== 'chat' || detail.browser_private) throw new ApiError(403, '')
+      if (latest && latest.session_id !== session.value) throw new ApiError(403, '')
       agent.value = resolved
       title.value = detail.title || ''
+      archived.value = !!detail.is_archived
       more.value = detail.has_more_messages
       run.value = latest
       messages.value = detail.messages
@@ -118,6 +143,24 @@ export function useChat(scroll: () => void) {
   }
 
   function init(agentKey: string, sessionKey: string) {
+    if (agentId !== agentKey) {
+      dispose()
+      agent.value = null
+    } else if (session.value !== sessionKey) {
+      // The empty key is the unsubmitted new chat. A session created by send()
+      // takes over the active editor without leaving a copy under that key.
+      if (text.value || photos.value.length || queue.value.length) {
+        drafts.set(session.value, { message: text.value, attachments: photos.value, queue: queue.value })
+      }
+      clearConversation()
+      const draft = drafts.get(sessionKey)
+      if (draft) {
+        drafts.delete(sessionKey)
+        text.value = draft.message
+        photos.value = draft.attachments
+        queue.value = draft.queue
+      }
+    }
     agentId = agentKey
     session.value = sessionKey
     return start()
@@ -246,7 +289,7 @@ export function useChat(scroll: () => void) {
     submitted.add(q.confirmation_id)
     questions.value = questions.value.filter(item => item.confirmation_id !== q.confirmation_id)
   }
-  return { init, start, pause, older, agent, session, title, error, warning, messages, live, run, questions,
+  return { init, start, pause, dispose, older, agent, session, title, archived, error, warning, messages, live, run, questions, text, photos,
     loading, paging, more, streaming, sending, stopping, send, stop, resume, respond, queue,
     canStop: computed(() => run.value?.status === 'running' && !run.value.stop_requested) }
 }

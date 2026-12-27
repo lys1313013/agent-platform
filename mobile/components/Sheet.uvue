@@ -6,21 +6,25 @@
         <text class="heading single grow">{{ title }}</text>
         <view class="icon-btn" v-bind="attrs('关闭')" @click="close"><Icon name="close" /></view>
       </view>
-      <scroll-view direction="vertical" :style="{ maxHeight: height + 'px' }"><slot /></scroll-view>
+      <slot name="filters" />
+      <scroll-view direction="vertical" :style="scrollStyle"><slot /></scroll-view>
       <view class="safe"></view>
     </view>
   </view>
 </template>
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { onResize } from '@dcloudio/uni-app'
 import { attrs } from '../common/ui.ts'
 import Icon from './Icon.uvue'
 defineOptions({ styleIsolation: 'app' })
-const props = defineProps<{ title: string; busy?: boolean }>()
+const props = defineProps<{ title: string; busy?: boolean; fixedList?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 function measure() { return Math.max(150, uni.getWindowInfo().windowHeight * 0.72) }
 const height = ref(measure())
+const scrollStyle = computed(() => props.fixedList
+  ? { height: Math.max(108, height.value - 60) + 'px' }
+  : { maxHeight: height.value + 'px' })
 onResize(() => { height.value = measure() })
 function close() { if (!props.busy) emit('close') }
 </script>

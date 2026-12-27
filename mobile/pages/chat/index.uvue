@@ -1,13 +1,16 @@
 <template>
-  <view class="screen paper" :class="{ night: dark }">
+  <view class="screen paper" :class="{ night: dark, 'mono-light': !dark, 'mono-dark': dark }">
     <view class="wrap row bar">
       <view class="icon-btn" v-bind="attrs('返回')" @click="back"><Icon name="back" /></view>
       <view class="grow gap">
         <text class="heading single">{{ name }}</text>
         <text v-if="subtitle" class="small single">{{ subtitle }}</text>
       </view>
-      <view v-if="!group && single.agent && single.session" class="icon-btn" v-bind="attrs('新建对话')" @click="newChat">
+      <view v-if="!group && single.session" class="icon-btn" v-bind="attrs('新建对话')" @click="switchChat('')">
         <Icon name="edit" />
+      </view>
+      <view v-if="!group && agentId" class="icon-btn" v-bind="attrs('历史对话')" @click="openHistory">
+        <Icon name="history" :size="23" />
       </view>
     </view>
     <scroll-view class="scroll" direction="vertical" :scroll-into-view="anchor" @scroll="onScroll">
@@ -50,53 +53,70 @@
           <view class="icon-btn" @click="single.queue.splice(i, 1)"><Icon name="close" :size="17" /></view>
         </view>
       </view>
-      <view class="box">
-        <view v-if="photos.length || uploading" class="row mb8">
-          <view v-for="(photo, i) in photos" :key="photo.key" class="thumb tap" @click="photos.splice(i, 1)">
-            <image :src="photo.url" mode="aspectFill" class="thumb-img" />
-            <text class="remove">×</text>
-          </view>
-          <text v-if="uploading" class="hint">上传中…</text>
+      <view v-if="photos.length" class="flow mb8">
+        <view v-for="(photo, i) in photos" :key="photo.key" class="thumb tap" v-bind="attrs('移除图片')" @click="photos.splice(i, 1)">
+          <image :src="photo.url" mode="aspectFill" class="thumb-img" />
+          <text class="remove">×</text>
         </view>
-        <textarea v-model="text" class="compose" :disabled="state.sending" :maxlength="50000" :auto-height="true" :cursor-spacing="16"
-          :placeholder="running && !group ? '输入下一条消息' : '发送消息…'" confirm-type="return" @focus="bottom(true)" />
-        <view class="row">
-          <view class="icon-btn" v-bind="attrs('添加图片')" @click="addPhoto"><Icon name="image" :size="22" /></view>
-          <view class="grow"></view>
-          <text v-if="state.sending || state.stopping" class="hint mr8">{{ state.stopping ? '停止中…' : '发送中…' }}</text>
-          <view v-if="running && (group ? !!multi.active : single.canStop)" class="icon-btn send" v-bind="attrs('停止生成')" @click="state.stop()"><Icon name="stop" inverse /></view>
-          <view v-if="!running || (!group && ready)" class="icon-btn send ml6" :class="{ dim: !ready }" v-bind="attrs(running ? '加入队列' : '发送')" @click="submit">
-            <Icon name="send" inverse />
-          </view>
+      </view>
+      <text v-if="uploading || state.sending || state.stopping" class="hint align mb8">{{ uploading ? '上传中…' : state.stopping ? '停止中…' : '发送中…' }}</text>
+      <view class="compose-bar" :class="{ 'compose-focus': focused }">
+        <view class="compose-button center tap" v-bind="attrs('添加图片')" @click="addPhoto">
+          <Icon name="plus" :size="24" />
+        </view>
+        <view class="grow compose-field">
+          <textarea v-model="text" class="compose" :disabled="state.sending || historyOpen" :maxlength="50000" :auto-height="true" :adjust-position="false"
+            :placeholder="running && !group ? '输入下一条消息' : '发送消息…'" placeholder-style="color: #888888"
+            confirm-type="return" @focus="focused = true; bottom(true)" @blur="blurComposer" @linechange="bottom()"
+            @keyboardheightchange="keyboardChanged" />
+        </view>
+        <view v-if="running && (group ? !!multi.active : single.canStop)" class="compose-button center tap" v-bind="attrs('停止生成')" @click="state.stop()">
+          <view class="send center"><Icon name="stop" inverse :size="19" /></view>
+        </view>
+        <view v-if="!running || (!group && ready)" class="compose-button center tap" v-bind="attrs(running ? '加入队列' : '发送')" @click="submit">
+          <view class="send center" :class="{ 'send-idle': !ready }"><Icon name="send" :inverse="ready" :muted="!ready" :size="21" /></view>
         </view>
       </view>
     </view>
-    <view class="safe"></view>
+    <!-- Let the message list shrink above the keyboard without pushing the header out of view. -->
+    <view v-if="keyboardHeight > 0" :style="{ height: keyboardHeight + 'px' }"></view>
+    <view v-else class="safe"></view>
+    <ChatHistory v-if="!group && agentId" :active="historyOpen" :revision="conversationRevision" :agent-id="agentId"
+      :session="single.session" :current-archived="single.archived" @choose="switchChat" @close="historyOpen = false" />
   </view>
 </template>
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
-import { onLoad, onPageShow, onPageHide, onUnload } from '@dcloudio/uni-app'
+import { onBackPress, onLoad, onPageShow, onPageHide, onUnload } from '@dcloudio/uni-app'
 import { attrs, back, dark, foreground, notice, statusText, confirm } from '../../common/ui.ts'
 import { home, epoch, profile, uploadPhoto, loadProfile, signedIn } from '../../services/http.ts'
 import { useChat } from '../../stores/chat.ts'
+import { conversationRevision } from '../../stores/portal.ts'
 import { useRoom } from '../../stores/room.ts'
-import type { Photo } from '../../types/api.ts'
+import ChatHistory from '../../components/ChatHistory.uvue'
 import Icon from '../../components/Icon.uvue'
 import AgentIcon from '../../components/AgentIcon.uvue'
 import Bubble from '../../components/Bubble.uvue'
 import QuestionCard from '../../components/QuestionCard.uvue'
 import State from '../../components/State.uvue'
 
-const anchor = ref(''), follow = ref(true), text = ref(''), uploading = ref(false)
-const photos = ref<Photo[]>([])
+const anchor = ref(''), follow = ref(true), uploading = ref(false), focused = ref(false)
+const keyboardHeight = ref(0)
 const version = epoch.value
-const agentId = ref(''), roomId = ref(''), sessionId = ref('')
+const agentId = ref(''), roomId = ref(''), historyOpen = ref(false)
 let shown = false, destroyed = false, visible = false
 function bottom(force = false) {
   if (force) follow.value = true
   if (!follow.value || !shown) return
   void nextTick(() => { anchor.value = anchor.value === 'bottom-a' ? 'bottom-b' : 'bottom-a' })
+}
+function keyboardChanged(event: { detail: { height: number } }) {
+  keyboardHeight.value = focused.value ? Math.max(0, event.detail.height) : 0
+  bottom()
+}
+function blurComposer() {
+  focused.value = false
+  keyboardHeight.value = 0
 }
 let previous = 0
 function onScroll(event: { detail: { scrollTop: number; scrollHeight: number } }) {
@@ -105,7 +125,9 @@ function onScroll(event: { detail: { scrollTop: number; scrollHeight: number } }
   else if (scrollTop + uni.getWindowInfo().windowHeight - 180 >= scrollHeight) follow.value = true
   previous = scrollTop
 }
-const single = reactive(useChat(bottom)), multi = reactive(useRoom(bottom))
+const chat = useChat(bottom)
+const { text, photos } = chat
+const single = reactive(chat), multi = reactive(useRoom(bottom))
 const group = computed(() => !!roomId.value)
 const state = computed(() => group.value ? multi : single)
 const running = computed(() => group.value ? !!multi.active : single.streaming)
@@ -130,20 +152,27 @@ async function start() {
   }
   if (!shown || epoch.value !== version) return
   if (group.value) void multi.start(roomId.value)
-  else void single.init(agentId.value, single.session || sessionId.value)
+  else void single.init(agentId.value, single.session)
 }
 function hide() {
   shown = false
+  blurComposer()
   single.pause()
   multi.pause()
 }
-function destroy() { destroyed = true; hide() }
+function destroy() {
+  if (destroyed) return
+  destroyed = true
+  historyOpen.value = shown = false
+  single.dispose()
+  multi.pause()
+}
 function routeId(input: unknown) {
   return typeof input === 'string' && /^[a-zA-Z0-9_-]+$/.test(input) ? input : ''
 }
 onLoad(q => {
   agentId.value = routeId(q?.agent)
-  sessionId.value = routeId(q?.session)
+  single.session = routeId(q?.session)
   roomId.value = routeId(q?.room)
 })
 function syncVisibility() {
@@ -155,11 +184,39 @@ onPageHide(() => { visible = false; syncVisibility() })
 watch(foreground, syncVisibility)
 onUnload(destroy)
 onUnmounted(destroy)
-watch(epoch, hide)
-async function newChat() {
-  if (state.value.sending) return
-  if ((text.value || photos.value.length || single.queue.length) && !await confirm('新建对话', '离开将清除草稿和待发送消息。')) return
-  uni.redirectTo({ url: '/pages/chat/index?agent=' + agentId.value })
+watch(epoch, destroy, { flush: 'sync' })
+onBackPress(() => {
+  if (!historyOpen.value) return false
+  historyOpen.value = false
+  return true
+})
+// #ifdef WEB
+watch(() => single.session, id => {
+  if (!shown || group.value || !agentId.value) return
+  const path = '/pages/chat/index?agent=' + encodeURIComponent(agentId.value) + '&session=' + encodeURIComponent(id) + '&room='
+  window.history.replaceState(window.history.state, '', '#' + path)
+})
+// #endif
+function canSwitch() {
+  if (!shown || group.value || !profile.value || epoch.value !== version) return false
+  if (!uploading.value && !single.sending && !single.stopping) return true
+  notice(uploading.value ? '图片上传中，请稍后切换' : '请求处理中，请稍后切换')
+  return false
+}
+function openHistory() {
+  if (!canSwitch()) return
+  if (focused.value) uni.hideKeyboard()
+  historyOpen.value = true
+}
+function switchChat(id: string) {
+  if (!canSwitch() || routeId(id) !== id) return
+  historyOpen.value = false
+  if (id === single.session) return
+  previous = 0
+  follow.value = true
+  blurComposer()
+  anchor.value = ''
+  void single.init(agentId.value, id)
 }
 async function edit(value: string) {
   if (text.value && !await confirm('替换草稿', '当前输入的内容将被替换。')) return
@@ -226,12 +283,25 @@ function addPhoto() {
 <style>
 .greeting { padding: 52px 4px 16px; }
 .starter { padding: 13px 16px; margin-top: 12px; border-radius: 14px; border: 1px solid var(--line); }
-.composer { padding: 6px 14px 12px; }
-.box { padding: 12px 10px 9px; border-radius: 22px; background-color: var(--soft); border: 1px solid var(--line); }
-.compose { width: 100%; min-height: 38px; max-height: 138px; padding: 3px 6px; font-size: 16px; line-height: 23px; color: var(--ink); }
-.send { background-color: var(--icon); width: 36px; height: 36px; }
+.composer { padding: 8px 14px 12px; }
+.compose-bar {
+  flex-direction: row; align-items: flex-end; padding: 4px;
+  border-radius: 27px; border: 1px solid var(--composer-edge); background-color: var(--paper);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+.compose-focus { border-color: var(--icon-muted); }
+.compose-button { width: 44px; height: 44px; }
+.compose-field { padding: 10px 4px; }
+.compose { width: 100%; min-height: 24px; max-height: 120px; padding: 0; font-size: 16px; line-height: 24px; color: var(--ink); }
+/* #ifdef WEB */
+/* Vapor 的 auto-height 会在内部 textarea 上设置独立高度和 overflow。 */
+.compose :deep(.uni-textarea-textarea) { max-height: inherit; overflow-y: auto !important; }
+/* #endif */
+.send { background-color: var(--icon); width: 36px; height: 36px; border-radius: 18px; }
+.send-idle { background-color: var(--soft); }
 .jump { align-self: center; background-color: var(--tint); padding: 6px 12px; margin-bottom: 6px; border-radius: 16px; }
-.thumb, .thumb-img { width: 56px; height: 56px; border-radius: 10px; margin-right: 8px; }
+.thumb, .thumb-img { width: 56px; height: 56px; border-radius: 10px; }
+.thumb { margin-right: 8px; }
 .remove { position: absolute; top: 0; right: 0; font-size: 16px; color: var(--on-icon); background-color: var(--icon); text-align: center; width: 20px; line-height: 20px; border-radius: 10px; }
 .tail { height: 2px; }
 </style>

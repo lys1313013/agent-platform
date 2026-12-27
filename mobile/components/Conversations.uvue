@@ -49,6 +49,7 @@
 import { computed, ref, watch, onUnmounted } from 'vue'
 import type { Agent, Session, Room } from '../types/api.ts'
 import { api } from '../services/http.ts'
+import { isChatSession, listSessions } from '../services/sessions.ts'
 import { attrs, chat, confirm, dateText, notice } from '../common/ui.ts'
 import { useTabList } from '../stores/list.ts'
 import { conversationRevision } from '../stores/portal.ts'
@@ -64,13 +65,12 @@ const rooms = ref(false), archived = ref(false), busy = ref(false), creating = r
 const keyword = ref(''), title = ref(''), roomTitle = ref(''), goal = ref('')
 const selected = ref<Session | null>(null), chosen = ref<string[]>([])
 const { items, loading: pending, refreshing, paging, more, error, load } = useTabList<Session | Room>(props, async offset => {
-  const path = rooms.value ? '/rooms?' : '/sessions?source=chat&pinned_first=true&search=' + encodeURIComponent(keyword.value.trim()) + '&'
-  return { items: await api<(Session | Room)[]>(path + 'limit=30&offset=' + offset) }
+  return { items: rooms.value ? await api<Room[]>('/rooms?limit=30&offset=' + offset) : await listSessions(offset, keyword.value) }
 }, () => rooms.value ? 'rooms' : 'sessions:' + keyword.value.trim())
 watch(refreshing, value => emit('refreshing', value))
 const visible = computed(() => items.value.filter(row => 'goal' in row
   ? rooms.value && !row.is_archived
-  : !rooms.value && row.agent_id && !row.browser_private && row.source === 'chat' && row.is_archived === archived.value))
+  : !rooms.value && isChatSession(row) && row.is_archived === archived.value))
 const agentOf = (row: Session) => props.agents.find(a => a.id === row.agent_id)
 const nameOf = (row: Session | Room) => 'goal' in row ? '聊天室' : (agentOf(row)?.name || '智能体')
 function open(row: Session | Room) {

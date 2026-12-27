@@ -4,6 +4,7 @@ const shapes: Record<string, string> = {
   agents: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M17.5 2v9M13 6.5h9"/>',
   chat: '<path d="M5 20.5l.5-4A8 8 0 0 1 3 11c0-4.6 4-8 9-8s9 3.4 9 8-4 8-9 8a10 10 0 0 1-3-.4zM8.5 10h7m-7 3.5h4"/>',
   tasks: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  history: '<path d="M3 4v5h5M3.5 9a9 9 0 1 1 0 6M12 7v5l3.5 2"/>',
   me: '<circle cx="12" cy="7.5" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/>',
   team: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-8 14-8 14 0M16 5a3.5 3.5 0 0 1 0 7m2 3q4 1 4 5"/>',
   search: '<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>',

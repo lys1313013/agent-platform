@@ -12,6 +12,12 @@ const source = readFileSync(new URL('../unpackage/dist/build/' + target + '/app-
 const noop = () => {}
 const pass = value => value
 
+test(target + ' 原生包包含操作菜单和确认弹窗', () => {
+  const path = new URL('../unpackage/dist/build/' + target + '/manifest.json', import.meta.url)
+  const modules = JSON.parse(readFileSync(path, 'utf8'))[target].distribute.modules
+  for (const name of ['uni-actionSheet', 'uni-modal']) assert.ok(Object.hasOwn(modules, name), name)
+})
+
 function createRuntime(agent) {
   const components = {}, hooks = {}, fields = [], texts = []
   const component = (type, key, props) => {

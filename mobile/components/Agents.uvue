@@ -1,30 +1,29 @@
 <template>
   <view class="wrap">
-    <view class="row field search mb16">
-      <Icon name="search" :size="19" />
+    <view class="row field search">
+      <Icon name="search" :size="19" muted />
       <Field v-model="keyword" class="grow gap query" placeholder="搜索智能体" confirm-type="search" />
       <view v-if="keyword" class="icon-btn" @click="keyword = ''"><Icon name="close" :size="18" /></view>
     </view>
-    <view class="row mb16">
-      <text class="pill tap" :class="{ selected: !saved }" @click="saved = false">全部</text>
-      <text class="pill ml6 tap" :class="{ selected: saved }" @click="saved = true">我的收藏</text>
-    </view>
-    <State :loading="loading" :error="error" :empty="filtered.length ? '' : keyword ? '没有匹配的智能体' : saved ? '点击爱心收藏常用智能体' : '当前租户暂无可用的智能体'" @retry="emit('retry')" />
-    <view v-for="agent in filtered" :key="agent.id" class="card tap" hover-class="pressed" :hover-start-time="0" @click="chat(agent.id)">
-      <view class="row">
-        <AgentIcon :icon="agent.icon" />
-        <view class="grow gap">
-          <text class="heading single">{{ agent.name }}</text>
-          <text v-if="agent.starter_prompts?.length" class="small mt4">{{ agent.starter_prompts.length }} 个推荐问题</text>
-        </view>
-        <view class="icon-btn" v-bind="attrs(favorites.includes(agent.id) ? '取消收藏' : '收藏')" @click.stop="star(agent.id)">
-          <Icon :name="favorites.includes(agent.id) ? 'liked' : 'heart'" :size="20" />
-        </view>
+    <view class="row filters">
+      <view class="filter-hit center tap" @click="saved = false">
+        <text class="filter-label" :class="{ 'filter-active': !saved }">全部</text>
       </view>
-      <text v-if="agent.description || agent.welcome_message" class="desc mt12">{{ agent.description || agent.welcome_message }}</text>
-      <view class="split mt16">
-        <text class="hint brand strong">开始对话</text>
-        <Icon name="right" :size="16" />
+      <view class="filter-hit center tap" @click="saved = true">
+        <text class="filter-label" :class="{ 'filter-active': saved }">我的收藏</text>
+      </view>
+    </view>
+    <State :loading="loading" :error="error" :empty="filtered.length ? '' : keyword ? '没有匹配的智能体' : saved ? '在智能体卡片右下角点「…」即可收藏' : '当前租户暂无可用的智能体'" @retry="emit('retry')" />
+    <view class="agent-grid">
+      <view v-for="agent in filtered" :key="agent.id" class="agent-card tap"
+        hover-class="pressed" :hover-start-time="0" @click="chat(agent.id)">
+        <view class="agent-info">
+          <text class="heading agent-name">{{ agent.name }}</text>
+          <text v-if="agent.description || agent.welcome_message" class="hint agent-desc mt4">{{ agent.description || agent.welcome_message }}</text>
+        </view>
+        <view class="agent-more center tap" v-bind="attrs(agent.name + '的更多操作')" @click.stop="showActions(agent)">
+          <Icon name="more" :size="22" />
+        </view>
       </view>
     </view>
   </view>
@@ -32,31 +31,52 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Agent } from '../types/api.ts'
-import { attrs, chat } from '../common/ui.ts'
+import { attrs, chat, notice } from '../common/ui.ts'
 import { ownerKey } from '../services/http.ts'
-import AgentIcon from './AgentIcon.uvue'
 import Icon from './Icon.uvue'
 import State from './State.uvue'
 import Field from './Field.uvue'
 defineOptions({ styleIsolation: 'app' })
 const props = defineProps<{ agents: Agent[]; loading: boolean; error: string }>()
 const emit = defineEmits<{ retry: [] }>()
-const key = 'aio.favorites.' + ownerKey()
+const owner = ownerKey()
+const key = 'aio.favorites.' + owner
 const favorites = ref<string[]>(uni.getStorageSync(key) || [])
 const keyword = ref(''), saved = ref(false)
 const filtered = computed(() => props.loading ? [] : props.agents.filter(a =>
   (!saved.value || favorites.value.includes(a.id))
   && (a.name + ' ' + (a.description || '')).toLowerCase().includes(keyword.value.trim().toLowerCase())))
-function star(id: string) {
-  favorites.value = favorites.value.includes(id) ? favorites.value.filter(item => item !== id) : [...favorites.value, id]
-  uni.setStorageSync(key, favorites.value.slice())
+function showActions(agent: Agent) {
+  const id = agent.id
+  const savedBefore = favorites.value.includes(id)
+  uni.showActionSheet({
+    itemList: [savedBefore ? '取消收藏' : '收藏'],
+    success({ tapIndex }) {
+      if (tapIndex !== 0 || ownerKey() !== owner || !props.agents.some(a => a.id === id)) return
+      const rest = favorites.value.filter(item => item !== id)
+      const next = savedBefore ? rest : [...rest, id]
+      uni.setStorageSync(key, next)
+      favorites.value = next
+      notice(savedBefore ? '已取消收藏' : '已收藏')
+    },
+  })
 }
 </script>
 <style>
-.search { background-color: var(--paper); border: 1px solid var(--line); height: 46px; }
+.search { height: 46px; border-radius: 23px; }
 .query { color: var(--ink); font-size: 15px; height: 44px; }
-.desc { font-size: 14px; line-height: 22px; color: var(--muted); max-height: 66px; text-overflow: ellipsis; }
+.filters { margin: 12px 0; }
+.agent-grid { flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
+.agent-card {
+  width: 48.4%; margin-bottom: 12px; justify-content: space-between;
+  background-color: var(--paper); border: 1px solid var(--line); border-radius: 18px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.035);
+}
+.agent-info { margin: 16px 14px 0; min-height: 38px; }
+.agent-name { max-height: 50px; text-overflow: ellipsis; overflow: hidden; }
+.agent-desc { max-height: 40px; text-overflow: ellipsis; overflow: hidden; }
+.agent-more { width: 44px; height: 44px; align-self: flex-end; margin-right: 3px; }
 /* #ifdef WEB */
-.desc { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.agent-name, .agent-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 /* #endif */
 </style>
