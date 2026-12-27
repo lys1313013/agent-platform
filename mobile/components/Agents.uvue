@@ -40,7 +40,7 @@ defineOptions({ styleIsolation: 'app' })
 const props = defineProps<{ agents: Agent[]; loading: boolean; error: string }>()
 const emit = defineEmits<{ retry: [] }>()
 const owner = ownerKey()
-const key = 'aio.favorites.' + owner
+const key = 'agent-platform.mobile.favorites.' + owner
 const favorites = ref<string[]>(uni.getStorageSync(key) || [])
 const keyword = ref(''), saved = ref(false)
 const filtered = computed(() => props.loading ? [] : props.agents.filter(a =>

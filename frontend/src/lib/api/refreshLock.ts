@@ -2,7 +2,7 @@
 // tabs on HTTP deployments; the lease expires if its owner closes mid-refresh.
 async function openLockDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('aio-auth-locks', 1);
+    const request = indexedDB.open('agent-platform-auth-locks', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('leases');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -31,7 +31,7 @@ function changeLease(db: IDBDatabase, owner: string, release = false): Promise<b
 }
 
 export async function withRefreshLock(signal: AbortSignal, rotate: () => Promise<boolean>): Promise<boolean> {
-  if (navigator.locks) return navigator.locks.request('aio-refresh-token', { signal }, rotate);
+  if (navigator.locks) return navigator.locks.request('agent-platform-refresh-token', { signal }, rotate);
   if (typeof indexedDB === 'undefined') return rotate();
   const db = await openLockDatabase();
   const owner = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');

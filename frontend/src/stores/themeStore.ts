@@ -39,7 +39,7 @@ export const useThemeStore = create<ThemeState>()(
       },
     }),
     {
-      name: 'aio-theme',
+      name: 'agent-platform-theme',
       merge: (persisted, current) => {
         const state = { ...current, ...(persisted as Partial<ThemeState>) };
         if (!isSkinId(state.skin)) state.skin = DEFAULT_SKIN;

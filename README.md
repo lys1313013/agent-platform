@@ -121,7 +121,7 @@ pnpm run desktop:start
 DESKTOP_SERVER_URL=https://agent.example.com pnpm run desktop:build
 ```
 
-桌面应用名为 `Agent Platform`，安装包位于 `frontend/release/`。macOS 生成 DMG，Windows 生成 NSIS 安装程序，Linux 生成 AppImage。升级时如已有旧版服务器设置或登录数据，且新版尚未保存这些数据，应用会继续使用原数据目录。显式指定的 `--user-data-dir` 始终优先。
+桌面应用名为 `Agent Platform`，安装包位于 `frontend/release/`。macOS 生成 DMG，Windows 生成 NSIS 安装程序，Linux 生成 AppImage。应用 ID 为 `dev.agentplatform.desktop`。首次启动时请重新配置服务地址并登录，可通过 `--user-data-dir` 指定数据目录。
 
 ### 其他命令
 

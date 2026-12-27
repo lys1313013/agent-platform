@@ -41,8 +41,7 @@ try {
   copyFileSync(join(template,'app.gradle'), join(host,'app/build.gradle'))
   copyFileSync(join(template,'AndroidManifest.xml'), join(main,'AndroidManifest.xml'))
   cpSync(join(template,'res'), join(main,'res'), { recursive:true })
-  // uni-app 按 AppID 隔离存储。改展示名称时沿用旧 ID，保留服务地址、主题和收藏。
-  manifest.id ||= '__UNI__AIOAGENT'
+  manifest.id ||= '__UNI__AGENTPLATFORM'
   if (!/^__UNI__\w+$/.test(manifest.id)) throw Error('无效的 AppID')
   const www = join(main, 'assets/apps', manifest.id, 'www')
   cpSync(dist, www, { recursive:true })
@@ -55,6 +54,9 @@ try {
   const apk = join(host,'app/build/outputs/apk/debug/app-debug.apk')
   execFileSync(join(tools,'apksigner'), ['verify',apk])
   const badging = execFileSync(join(tools, 'aapt'), ['dump', 'badging', apk], { encoding: 'utf8' })
+  if (!badging.startsWith("package: name='dev.agentplatform.mobile' ")) {
+    throw Error('APK 应用 ID 不符合移动端配置')
+  }
   if (!badging.split(/\r?\n/).includes(`application-label:'${manifest.name}'`)) {
     throw Error('APK 应用名称与 manifest.json 不一致')
   }

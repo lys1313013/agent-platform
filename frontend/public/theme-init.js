@@ -1,6 +1,6 @@
 /* global localStorage, window, document */
 try {
-  var stored = JSON.parse(localStorage.getItem('aio-theme') || '{}');
+  var stored = JSON.parse(localStorage.getItem('agent-platform-theme') || '{}');
   var theme = stored.state && stored.state.theme ? stored.state.theme : 'dark';
   var resolved = theme === 'system'
     ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')

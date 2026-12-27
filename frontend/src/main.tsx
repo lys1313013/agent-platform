@@ -8,7 +8,6 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import DesktopChatNotice from '@/components/chat/DesktopChatNotice';
-import { getDesktopBridge } from '@/lib/desktop';
 import UnsavedChangesGuard from '@/components/UnsavedChangesGuard';
 import App from './App';
 import './styles/globals.css';
@@ -26,7 +25,7 @@ function renderApplication() {
     );
   }
 
-  const desktop = getDesktopBridge();
+  const desktop = window.agentDesktop;
   const router = createBrowserRouter([{ path: '*', element: (
     <AntdProvider><UnsavedChangesGuard />{desktop && <DesktopChatNotice />}<App /></AntdProvider>
   ) }]);

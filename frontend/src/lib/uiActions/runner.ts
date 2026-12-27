@@ -22,7 +22,7 @@ export function registerNavigate(fn: (path: string) => void): void {
   navigateFn = fn;
 }
 
-const LOCK_NAME = 'aio-ui-runner';
+const LOCK_NAME = 'agent-platform-ui-runner';
 let holdsTabLock = false;
 let activeSessionId: string | null = null;
 let abortRequested = false;

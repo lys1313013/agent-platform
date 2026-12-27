@@ -1,6 +1,5 @@
 module.exports = {
-  // Keep the installed app identity stable across upgrades.
-  appId: 'dev.aio.agentplatform',
+  appId: 'dev.agentplatform.desktop',
   productName: 'Agent Platform',
   directories: { app: '.desktop', output: 'release' },
   files: ['dist/**/*', 'main.mjs', 'preload.cjs', 'server-origin.mjs'],

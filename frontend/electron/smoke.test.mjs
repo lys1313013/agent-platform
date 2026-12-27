@@ -18,7 +18,7 @@ async function serveWebRequest(req, res) {
   return res.writeHead(200, { 'Content-Type': assetTypes[path.extname(file)] ?? 'application/octet-stream' }).end(body);
 }
 
-test('local settings recover an offline server and an upgrade preserves its address and session', async t => {
+test('local settings recover an offline server and remember its address and session after restart', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'agent-desktop-server-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const defaultOrigin = 'http://localhost:18100';
@@ -43,16 +43,17 @@ test('local settings recover an offline server and an upgrade preserves its addr
   const manifestPath = path.join(bundle, 'package.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   assert.equal(manifest.productName, 'Agent Platform');
+  assert.equal(manifest.appId, 'dev.agentplatform.desktop');
   assert.equal(manifest.name, 'agent-platform');
   assert.equal(manifest.description, 'Agent Platform 桌面客户端');
   await writeFile(manifestPath, JSON.stringify({ ...manifest, backendOrigin: defaultOrigin }));
-  const profile = path.join(dir, 'AIO Agent Platform');
-  const launch = dataDir => electron.launch({ args: [bundle, '--user-data-dir=' + dataDir] });
+  const profile = path.join(dir, 'profile');
+  const launch = () => electron.launch({ args: [bundle, '--user-data-dir=' + profile] });
   const saveAddress = page => page.getByRole('button', { name: '保存并连接' }).click();
   const serverAddress = page => page.getByRole('textbox', { name: '服务器地址' });
   const storageKey = 'desktop-server-test';
 
-  const app = await launch(profile);
+  const app = await launch();
   try {
     assert.equal(await app.evaluate(({ app }) => app.getName()), 'Agent Platform');
     const page = await t.waitFor(() => {
@@ -63,7 +64,6 @@ test('local settings recover an offline server and an upgrade preserves its addr
     await page.getByText('暂时无法打开服务器网页。请检查服务地址和网络后重试。').waitFor();
     await page.evaluate(key => localStorage.setItem(key, 'default-server'), storageKey);
     assert.equal(await page.evaluate(() => typeof globalThis.agentDesktop), 'undefined');
-    assert.equal(await page.evaluate(() => typeof globalThis.aioDesktop), 'undefined');
     assert.equal(await serverAddress(page).inputValue(), defaultOrigin);
     await serverAddress(page).fill(selectedOrigin + '/api');
     await saveAddress(page);
@@ -77,7 +77,6 @@ test('local settings recover an offline server and an upgrade preserves its addr
     assert.equal(switchedPage.url(), selectedOrigin + '/login');
     assert.equal(await switchedPage.evaluate(() => typeof globalThis.agentDesktopSettings), 'undefined');
     assert.equal(await switchedPage.evaluate(() => typeof globalThis.agentDesktop?.notifyChatComplete), 'function');
-    assert.equal(await switchedPage.evaluate(() => typeof globalThis.aioDesktop?.notifyChatComplete), 'function');
     assert.equal(page.isClosed(), true);
     assert.equal(await switchedPage.evaluate(key => localStorage.getItem(key), storageKey), null);
 
@@ -93,21 +92,8 @@ test('local settings recover an offline server and an upgrade preserves its addr
     await app.close();
   }
 
-  // Simulate the renamed app's first launch without touching the host's profiles.
-  await writeFile(path.join(bundle, 'upgrade.mjs'), `
-    import { app } from 'electron';
-    import path from 'node:path';
-    app.setPath('appData', path.dirname(app.getAppPath()));
-    app.commandLine.removeSwitch('user-data-dir');
-    await import('./main.mjs');
-  `);
-  await writeFile(manifestPath, JSON.stringify({ ...manifest, main: 'upgrade.mjs', backendOrigin: defaultOrigin }));
-  const restartedApp = await launch(path.join(dir, manifest.productName));
+  const restartedApp = await launch();
   try {
-    for (const key of ['userData', 'sessionData']) {
-      const location = await restartedApp.evaluate(({ app }, key) => app.getPath(key), key);
-      assert.equal(path.basename(location), path.basename(profile));
-    }
     const page = await restartedApp.firstWindow();
     await page.getByPlaceholder('alice').waitFor();
     assert.equal(page.url(), selectedOrigin + '/login');

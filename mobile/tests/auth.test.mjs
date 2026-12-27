@@ -19,7 +19,7 @@ globalThis.uni = {
 }
 
 test('native server addresses are scoped to an API and allow HTTP only for local development', () => {
-  assert.equal(normalizeServer(' agent.aiolife.top '), 'https://agent.aiolife.top/api')
+  assert.equal(normalizeServer(' agent.example.com '), 'https://agent.example.com/api')
   assert.equal(normalizeServer('https://test.invalid/'), 'https://test.invalid/api')
   assert.equal(normalizeServer('http://10.0.2.2:8100/api/'), 'http://10.0.2.2:8100/api')
   for (const url of ['', 'http://test.invalid', 'http://localhost.example.com', 'https://user:pass@example.com', 'https://test.invalid?q=a',
@@ -37,8 +37,8 @@ test('first launch uses the platform API, remembers overrides and clears them on
     respond(r, r.url.endsWith('logout') ? {} : encoded('u'))
   }
   await login('lin', 'test')
-  assert.equal(calls[0].url, 'https://agent.aiolife.top/api/auth/login')
-  changeServer('agent.aiolife.top/')
+  assert.equal(calls[0].url, defaultServer + '/auth/login')
+  changeServer(defaultServer + '/')
   assert.equal(signedIn.value, true)
   assert.throws(() => changeServer('http://insecure.invalid'))
   assert.equal(signedIn.value, true)
@@ -46,7 +46,7 @@ test('first launch uses the platform API, remembers overrides and clears them on
   assert.equal(signedIn.value, false)
   assert.equal(calls[1].url, defaultServer + '/auth/logout')
   assert.deepEqual(JSON.parse(calls[1].data), { refresh_token: 'mock' })
-  assert.equal(storage.get('aio.mobile.server'), 'https://custom.invalid/platform/api')
+  assert.equal(storage.get('agent-platform.mobile.server'), 'https://custom.invalid/platform/api')
   restore()
   assert.equal(server(), 'https://custom.invalid/platform/api')
   await login('new', 'test', 'lin@example.invalid')
@@ -59,8 +59,8 @@ test('first launch uses the platform API, remembers overrides and clears them on
   assert.equal(server(), defaultServer)
 })
 
-test('an older saved address survives upgrade and a late login cannot bind to a different service', async () => {
-  storage.set('aio.mobile.server', 'http://127.0.0.1:8100/api')
+test('a late login cannot bind to a different service after changing the saved server', async () => {
+  storage.set('agent-platform.mobile.server', 'http://127.0.0.1:8100/api')
   restore()
   assert.equal(server(), 'http://127.0.0.1:8100/api')
   let pending

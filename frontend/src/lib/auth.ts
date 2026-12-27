@@ -1,8 +1,8 @@
 import { invalidateAuthSession } from './authSession';
 
-const ACCESS_KEY = 'aio_access_token';
-const REFRESH_KEY = 'aio_refresh_token';
-const CONTEXT_KEY = 'aio_browser_context';
+const ACCESS_KEY = 'agent_platform_access_token';
+const REFRESH_KEY = 'agent_platform_refresh_token';
+const CONTEXT_KEY = 'agent_platform_browser_context';
 let pageContext = localStorage.getItem(CONTEXT_KEY);
 let pageUser = getUserId();
 let pageTenant: string | null = null;

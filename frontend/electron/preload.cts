@@ -17,12 +17,9 @@ if (process.isMainFrame && server && location.origin === server.slice(serverPref
     ipcRenderer.on(channel, listener);
     return () => { ipcRenderer.off(channel, listener); };
   };
-  const desktop = {
+  contextBridge.exposeInMainWorld('agentDesktop', {
     notifyChatComplete: (pathname: string) => ipcRenderer.send('chat:completed', pathname),
     onOpenChat: (callback: (pathname: string) => void) => listenForChat('chat:open', callback),
     onChatNotice: (callback: (pathname: string) => void) => listenForChat('chat:notice', callback),
-  };
-  contextBridge.exposeInMainWorld('agentDesktop', desktop);
-  // Server-hosted pages can still be on the previous web release.
-  contextBridge.exposeInMainWorld('aioDesktop', desktop);
+  });
 }

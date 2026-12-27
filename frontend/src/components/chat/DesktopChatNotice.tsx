@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { Button, notification } from 'antd';
 import { matchPath, useLocation, useNavigate } from 'react-router-dom';
-import { getDesktopBridge } from '@/lib/desktop';
 
 function chatSessionId(pathname: string) {
   const match = matchPath('/chat/:sessionId', pathname)
@@ -18,7 +17,7 @@ export default function DesktopChatNotice() {
   useEffect(() => {
     if (currentSessionId) notice.destroy(currentSessionId);
 
-    return getDesktopBridge()?.onChatNotice(pathname => {
+    return window.agentDesktop?.onChatNotice(pathname => {
       const sessionId = chatSessionId(pathname);
       if (!sessionId || sessionId === currentSessionId) return;
 

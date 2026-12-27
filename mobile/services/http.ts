@@ -11,8 +11,8 @@ export let web = false
 // #ifdef WEB
 web = typeof window !== 'undefined'
 // #endif
-const key = 'aio.mobile.auth.v1'
-const serverKey = 'aio.mobile.server'
+const key = 'agent-platform.mobile.auth.v1'
+const serverKey = 'agent-platform.mobile.server'
 export const defaultServer = 'https://agent.aiolife.top/api'
 const selectedServer = ref(web ? '/api' : defaultServer)
 // A session stays bound to the server that issued its tokens, including on logout.

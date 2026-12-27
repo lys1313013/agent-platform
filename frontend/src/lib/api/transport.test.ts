@@ -27,7 +27,7 @@ describe('shared authenticated transport', () => {
   });
 
   it('rejects a request immediately when a sibling tab changes the tenant before its storage event arrives', async () => {
-    localStorage.setItem('aio_browser_context', 'another-tab-changed-context');
+    localStorage.setItem('agent_platform_browser_context', 'another-tab-changed-context');
     await expect(apiFetch('/agents', { method: 'POST' })).rejects.toMatchObject({ name: 'AbortError' });
     expect(fetch).not.toHaveBeenCalled();
   });

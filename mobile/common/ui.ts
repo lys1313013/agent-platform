@@ -4,9 +4,9 @@ import { home, message, web } from '../services/http.ts'
 export const dark = ref(false)
 export const foreground = ref(true)
 export function initTheme() {
-  dark.value = uni.getStorageSync('aio.mobile.theme') === 'dark'
+  dark.value = uni.getStorageSync('agent-platform.mobile.theme') === 'dark'
   watch(dark, value => {
-    uni.setStorageSync('aio.mobile.theme', value ? 'dark' : 'light')
+    uni.setStorageSync('agent-platform.mobile.theme', value ? 'dark' : 'light')
     // #ifdef APP
     uni.setAppTheme({ theme: value ? 'dark' : 'light' })
     uni.setNavigationBarColor({ frontColor: value ? '#ffffff' : '#000000', backgroundColor: value ? '#15171e' : '#f6f7fb' })

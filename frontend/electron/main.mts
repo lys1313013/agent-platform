@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, session
 import type { MenuItemConstructorOptions } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { rename, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { normalizeBackendOrigin } from './server-origin.mjs';
@@ -22,17 +22,6 @@ const manifest = JSON.parse(readFileSync(path.join(app.getAppPath(), 'package.js
   appId: string; backendOrigin: unknown;
 };
 const defaultBackendOrigin = normalizeBackendOrigin(manifest.backendOrigin) ?? 'http://localhost:1717';
-
-// Electron derives both paths from the product name. Reuse existing profiles in
-// place before creating any sessions. Never override an explicit profile.
-const previousProfile = path.join(app.getPath('appData'), 'AIO Agent Platform');
-function hasDesktopData(profile: string) {
-  return existsSync(path.join(profile, 'desktop-server.json')) || existsSync(path.join(profile, 'Partitions'));
-}
-if (!app.commandLine.hasSwitch('user-data-dir') && !hasDesktopData(app.getPath('userData')) && hasDesktopData(previousProfile)) {
-  app.setPath('userData', previousProfile);
-  app.setPath('sessionData', previousProfile);
-}
 
 const serverSettingsPath = path.join(app.getPath('userData'), 'desktop-server.json');
 let backendOrigin = readBackendOrigin();

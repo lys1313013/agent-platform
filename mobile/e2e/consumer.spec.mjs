@@ -75,7 +75,7 @@ test('输入栏单行紧凑、多行向上展开，超过五行能滚动', async
 })
 
 test('H5 登录注册使用同源接口，忽略原生服务配置', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('aio.mobile.server', 'https://custom.invalid/api'))
+  await page.addInitScript(() => localStorage.setItem('agent-platform.mobile.server', 'https://custom.invalid/api'))
   const data = await fixture(page)
   await page.goto('/')
   await expect(page.locator('input')).toHaveCount(2)
