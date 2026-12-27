@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>AIO 智能体</title>
+    <style>
+      #app input::placeholder { color: #777777; opacity: 1; }
+      #app .night input::placeholder { color: #999999; }
+    </style>
+    <!--preload-links-->
+    <!--app-context-->
+  </head>
+  <body>
+    <div id="app"><!--app-html--></div>
+    <script>
+      // WebKit 可能先向 Vapor 的安全区观察器报告 0 × 0。
+      // 在页面节点插入时完成首次布局，仅观察页面容器的直接子节点。
+      const pageMount = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeName === 'UNI-APP') {
+              pageMount.observe(node, { childList: true })
+              node.querySelector('uni-page-body')?.getBoundingClientRect()
+            }
+            if (node.nodeName === 'UNI-PAGE-BODY') node.getBoundingClientRect()
+          }
+        }
+      })
+      pageMount.observe(document.getElementById('app'), { childList: true })
+    </script>
+    <script type="module" src="/main"></script>
+  </body>
+</html>

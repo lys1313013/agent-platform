@@ -1,0 +1,16 @@
+<template>
+  <image mode="aspectFit" :src="src" :style="{ width: side, height: side }" />
+</template>
+<script setup lang="ts">
+import { computed } from 'vue'
+import { iconUri } from '../common/icons.ts'
+import { dark } from '../common/ui.ts'
+const props = defineProps<{ name: string; size?: number; inverse?: boolean; muted?: boolean }>()
+const side = computed(() => (props.size ?? 21) + 'px')
+const src = computed(() => {
+  const light = props.inverse ? !dark.value : dark.value
+  const color = props.muted ? (light ? '#a3a3a3' : '#737373') : (light ? '#ffffff' : '#000000')
+  const fill = props.name === 'liked' || props.name === 'stop' ? color : 'none'
+  return iconUri(props.name, color, fill)
+})
+</script>

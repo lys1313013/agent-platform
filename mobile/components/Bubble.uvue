@@ -1,0 +1,59 @@
+<template>
+  <view v-if="user || item.role === 'assistant' || item.role === 'system'" class="bubble" :class="{ own: user }">
+    <view v-if="!user" class="row mb8">
+      <view class="mark center"><Icon name="bot" :size="17" inverse /></view>
+      <text class="hint strong ink ml6">{{ item.name || name }}</text>
+      <text v-if="item.status && item.status !== 'completed'" class="small ml6">{{ statusText[item.status] || item.status }}</text>
+    </view>
+    <view v-if="item.attachments?.length" class="flow mb8">
+      <image v-for="photo in item.attachments ?? []" :key="photo.key" class="photo tap" :src="photo.url" mode="aspectFill" @click="preview(photo.url)" />
+    </view>
+    <view v-if="thinking || item.tool_calls?.length" class="process mb8">
+      <view class="split tap" @click="expanded = !expanded">
+        <text class="hint">{{ thinking ? '思考过程' : '执行过程' }}{{ item.tool_calls?.length ? ' · ' + item.tool_calls.length + ' 次调用' : '' }}</text>
+        <text class="small brand">{{ expanded ? '收起' : '展开' }}</text>
+      </view>
+      <view v-if="expanded">
+        <text v-if="thinking" class="hint mt8">{{ thinking }}</text>
+        <view v-for="call in item.tool_calls ?? []" :key="call.id" class="mt8">
+          <text class="hint strong ink">{{ call.name }} · {{ call.result ? (statusText[call.result.status] || call.result.status) : live ? '执行中' : '已结束' }}</text>
+          <text v-if="call.arguments" class="small mt4">{{ JSON.stringify(call.arguments) }}</text>
+          <text v-if="call.result?.preview" class="hint mt4">{{ call.result.preview }}</text>
+        </view>
+      </view>
+    </view>
+    <text v-if="user && item.content" class="own-text" :selectable="true">{{ item.content }}</text>
+    <Markdown v-else-if="item.content" :content="item.content" />
+    <text v-else-if="live" class="hint">正在回复…</text>
+    <view v-if="item.content && !live" class="row">
+      <view class="mini center tap" v-bind="attrs('复制消息')" @click="copy(item.content)"><Icon name="copy" :size="15" /></view>
+      <view v-if="user" class="mini center tap" v-bind="attrs('编辑重发')" @click="emit('edit', item.content)"><Icon name="edit" :size="15" /></view>
+    </view>
+  </view>
+</template>
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { Message } from '../types/api.ts'
+import { attrs, copy, statusText } from '../common/ui.ts'
+import Markdown from './Markdown.uvue'
+import Icon from './Icon.uvue'
+defineOptions({ styleIsolation: 'app' })
+const props = defineProps<{ item: Message; name: string; live?: boolean }>()
+const emit = defineEmits<{ edit: [value: string] }>()
+const user = computed(() => props.item.role === 'user')
+const expanded = ref(false)
+const thinking = computed(() => props.item.reasoning?.map(c => c.content).join('') || '')
+function preview(url: string) { uni.previewImage({ urls: [url] }) }
+</script>
+<style>
+.bubble { margin-top: 18px; }
+.own { align-items: flex-end; margin-left: 36px; }
+.own-text { color: var(--ink); font-size: 16px; line-height: 25px; padding: 11px 16px; background-color: var(--tint); border-radius: 18px 18px 5px 18px; }
+.process { padding: 12px; border-radius: 14px; background-color: var(--soft); }
+.mark { background-color: var(--icon); width: 26px; height: 26px; border-radius: 9px; }
+.photo { height: 92px; width: 92px; border-radius: 12px; margin: 4px; }
+.mini { width: 32px; height: 32px; }
+/* #ifdef WEB */
+.own-text { max-width: 100%; white-space: pre-wrap; }
+/* #endif */
+</style>

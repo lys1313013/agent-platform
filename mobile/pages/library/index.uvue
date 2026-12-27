@@ -1,0 +1,49 @@
+<template>
+  <view class="screen" :class="{ night: dark }">
+    <view class="wrap row bar">
+      <view class="icon-btn" v-bind="attrs('返回')" @click="back"><Icon name="back" /></view>
+      <text class="heading gap">我的技能</text>
+    </view>
+    <scroll-view direction="vertical" class="scroll">
+      <view class="wrap">
+        <State :loading="loading" :error="error" :empty="items.length ? '' : '还没有可用技能'" @retry="load()" />
+        <view v-for="skill in items" :key="skill.id" class="card">
+          <view class="tap" @click="expanded = expanded === skill.id ? '' : skill.id">
+            <view class="row">
+              <Icon name="skill" /><text class="heading single gap grow">{{ skill.name }}</text>
+              <text class="small">v{{ skill.version }}</text>
+            </view>
+            <text v-if="skill.description" class="body mt8">{{ skill.description }}</text>
+            <view class="split mt12">
+              <text class="hint">{{ skill.is_active ? statusText[skill.verification?.status || 'unverified'] : '已停用' }}</text>
+              <text class="hint brand">{{ expanded === skill.id ? '收起' : '查看内容' }}</text>
+            </view>
+          </view>
+          <view v-if="expanded === skill.id" class="rule mt12 space">
+            <Markdown :content="skill.content || '暂无内容'" />
+            <text v-for="file in skill.files ?? []" :key="file.path" class="hint mt8">{{ file.path }}</text>
+          </view>
+        </view>
+        <text v-if="more && !error" class="link align" @click="load(true)">{{ paging ? '正在加载…' : '加载更多' }}</text>
+        <view class="safe"></view>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+<script setup lang="ts">
+import { ref } from 'vue'
+import { onPageShow } from '@dcloudio/uni-app'
+import { api, profile, home } from '../../services/http.ts'
+import { attrs, back, dark, statusText } from '../../common/ui.ts'
+import type { Skill, Page } from '../../types/api.ts'
+import { useList } from '../../stores/list.ts'
+import Icon from '../../components/Icon.uvue'
+import State from '../../components/State.uvue'
+import Markdown from '../../components/Markdown.uvue'
+const expanded = ref('')
+const { items, error, loading, paging, more, load } = useList<Skill>(offset => api<Page<Skill>>('/skills?limit=30&offset=' + offset))
+onPageShow(() => {
+  if (!profile.value) uni.reLaunch({ url: home })
+  else void load()
+})
+</script>

@@ -1,0 +1,58 @@
+<template>
+  <view class="wrap">
+    <view class="row mb16">
+      <text class="pill tap" :class="{ selected: !logs }" @click="show('')">我的任务</text>
+      <text class="pill tap ml6" :class="{ selected: logs }" @click="show('*')">执行记录</text>
+    </view>
+    <view v-if="filter" class="split mb8">
+      <text class="hint grow single">{{ filter.name }}</text><text class="link" @click="show('*')">查看全部</text>
+    </view>
+    <State :loading="loading" :error="error" :empty="items.length ? '' : logs ? '暂无执行记录' : '暂无定时任务'" @retry="load()" />
+    <view v-if="!loading">
+      <view v-for="entry in items" :key="entry.id" class="card" hover-class="pressed" :hover-start-time="0">
+        <view v-if="'is_active' in entry" class="tap" @click="show(entry.id, entry)">
+          <view class="split">
+            <text class="heading grow single">{{ entry.name }}</text>
+            <text class="hint" :class="{ good: entry.is_active }">{{ entry.is_active ? '已启用' : '已停用' }}</text>
+          </view>
+          <text v-if="entry.message" class="body mt8">{{ entry.message }}</text>
+          <text class="hint mt12">{{ entry.cron_expr || dateText(entry.run_at) }}</text>
+          <view class="split mt8">
+            <text class="small">上次执行  {{ dateText(entry.last_run_at) }}</text><text class="hint brand">查看记录</text>
+          </view>
+        </view>
+        <view v-else class="tap" @click="expanded = expanded === entry.id ? '' : entry.id">
+          <view class="split">
+            <text class="body strong single grow">{{ entry.job_name || filter?.name || '执行记录' }}</text>
+            <text class="hint" :class="{ bad: !!entry.error, good: entry.status === 'success' }">{{ statusText[entry.status] || entry.status }}</text>
+          </view>
+          <text class="hint mt8">{{ dateText(entry.started_at) }}</text>
+          <text v-if="entry.output || entry.error" class="body mt12" :class="{ single: expanded !== entry.id, bad: !!entry.error }">{{ entry.error || entry.output }}</text>
+        </view>
+      </view>
+      <text v-if="more && !error" class="link align" @click="load(true)">{{ paging ? '正在加载…' : '加载更多' }}</text>
+    </view>
+  </view>
+</template>
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { api } from '../services/http.ts'
+import type { Page, Job, RecordItem } from '../types/api.ts'
+import { useTabList } from '../stores/list.ts'
+import { dateText, statusText } from '../common/ui.ts'
+import State from './State.uvue'
+defineOptions({ styleIsolation: 'app' })
+const props = defineProps<{ active: boolean; revision: number }>()
+const emit = defineEmits<{ refreshing: [value: boolean] }>()
+const filter = ref<Job | null>(null), logs = ref(false), expanded = ref('')
+const { items, loading, error, paging, more, load, refreshing } = useTabList<Job | RecordItem>(props, offset => {
+  const path = logs.value ? '/runs?' + (filter.value ? 'job_id=' + filter.value.id + '&' : '') : '?'
+  return api<Page<Job | RecordItem>>('/cron-jobs' + path + 'limit=30&offset=' + offset)
+}, () => logs.value ? 'runs:' + (filter.value?.id || '*') : 'jobs')
+watch(refreshing, value => emit('refreshing', value))
+function show(id: string, job?: Job) {
+  filter.value = job || null
+  logs.value = !!id
+  void load()
+}
+</script>

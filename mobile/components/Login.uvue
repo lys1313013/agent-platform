@@ -1,0 +1,85 @@
+<template>
+  <scroll-view class="scroll" direction="vertical">
+    <view class="auth">
+      <view class="split">
+        <view class="row">
+          <view class="logo center"><Icon name="bot" inverse :size="29" /></view>
+          <text class="heading gap">AIO 智能体</text>
+        </view>
+        <view class="row">
+          <view class="icon-btn" v-bind="attrs('切换主题')" @click="dark = !dark"><Icon name="moon" /></view>
+          <view v-if="!web" class="icon-btn" :class="{ dim: busy }" v-bind="attrs('设置')" @click="!busy && emit('settings')">
+            <Icon name="settings" />
+            <view v-if="server() !== defaultServer" class="custom-server"></view>
+          </view>
+        </view>
+      </view>
+      <view class="welcome">
+        <text class="welcome-text">{{ register ? '创建账号' : '欢迎回来' }}</text>
+        <text class="body mt8 sub">{{ register ? '注册后即可开始与智能体对话' : '登录后继续你的对话' }}</text>
+      </view>
+      <text class="hint mb8">{{ register ? '用户名' : '用户名或邮箱' }}</text>
+      <Field v-model="name" class="field" :placeholder="register ? '至少 3 个字符' : '请输入用户名或邮箱'" :disabled="busy" confirm-type="next" />
+      <view v-if="register" class="mt16">
+        <text class="hint mb8">邮箱</text>
+        <Field v-model="email" class="field" placeholder="请输入邮箱" :disabled="busy" confirm-type="next" />
+      </view>
+      <text class="hint mt16 mb8">密码</text>
+      <view class="row field">
+        <Field v-model="password" class="password grow" :password="!visible" :placeholder="register ? '至少 8 个字符' : '请输入密码'" :disabled="busy" @confirm="submit" />
+        <view class="icon-btn" v-bind="attrs('显示或隐藏密码')" @click="visible = !visible"><Icon :name="visible ? 'hide' : 'eye'" /></view>
+      </view>
+      <text v-if="error" class="hint bad mt12">{{ error }}</text>
+      <button class="btn primary mt24" :loading="busy" :disabled="busy" @click="submit">{{ register ? '注册并登录' : '登录' }}</button>
+      <view class="row center mt16">
+        <text class="hint">{{ register ? '已有账号？' : '还没有账号？' }}</text>
+        <text class="link ml6" @click="toggle">{{ register ? '返回登录' : '注册账号' }}</text>
+      </view>
+    </view>
+    <view class="safe"></view>
+  </scroll-view>
+</template>
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { defaultServer, login, message, server, web } from '../services/http.ts'
+import { attrs, dark } from '../common/ui.ts'
+import Field from './Field.uvue'
+import Icon from './Icon.uvue'
+defineOptions({ styleIsolation: 'app' })
+const emit = defineEmits<{ settings: [] }>()
+const name = ref(''), email = ref(''), password = ref('')
+const register = ref(false), busy = ref(false), visible = ref(false), error = ref('')
+watch(server, () => {
+  // Credentials typed for one service must not carry over to another.
+  name.value = email.value = password.value = error.value = ''
+  visible.value = false
+})
+function toggle() {
+  if (busy.value) return
+  register.value = !register.value
+  error.value = password.value = ''
+  visible.value = false
+}
+async function submit() {
+  if (busy.value) return
+  error.value = ''
+  if (!name.value.trim() || !password.value) { error.value = '请填写账号和密码'; return }
+  if (register.value && (name.value.trim().length < 3 || !email.value.trim() || password.value.length < 8)) {
+    error.value = '请填写用户名、邮箱和至少 8 个字符的密码'
+    return
+  }
+  busy.value = true
+  try { await login(name.value.trim(), password.value, register.value ? email.value.trim() : undefined) }
+  catch (err) { error.value = message(err) }
+  finally { busy.value = false }
+}
+</script>
+<style>
+.auth { width: 100%; max-width: 454px; align-self: center; padding: 42px 30px; }
+.logo { background-color: var(--icon); width: 46px; height: 46px; border-radius: 15px; }
+.custom-server { position: absolute; top: 5px; right: 4px; width: 7px; height: 7px; border-radius: 4px; background-color: var(--brand); }
+.welcome { margin: 66px 0 38px; }
+.welcome-text { font-size: 32px; font-weight: 700; color: var(--ink); line-height: 42px; }
+.sub { color: var(--muted); }
+.password { font-size: 16px; color: var(--ink); height: 46px; }
+</style>

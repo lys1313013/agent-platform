@@ -1,0 +1,27 @@
+<template>
+  <input :value="modelValue" :type="type || 'text'" :password="password" :disabled="disabled" :focus="focus"
+    :confirm-hold="confirmType === 'next'"
+    :maxlength="maxlength ?? -1" :placeholder="placeholder" :confirm-type="confirmType || 'done'"
+    :placeholder-style="placeholderStyle" @input="commit" @blur="commit" @confirm="confirm" />
+</template>
+<script setup lang="ts">
+defineOptions({ styleIsolation: 'app-and-page' })
+defineProps<{
+  modelValue: string; type?: 'text' | 'digit' | 'number'; password?: boolean; disabled?: boolean
+  maxlength?: number; focus?: boolean; placeholder: string; confirmType?: 'done' | 'search' | 'next'
+}>()
+let placeholderStyle = ''
+// #ifdef APP
+placeholderStyle = 'color: #888888'
+// #endif
+const emit = defineEmits<{ 'update:modelValue': [value: string]; confirm: [] }>()
+// Web 输入事件可能节流。用户快速离开输入框或按回车时，提交事件中的最后一个值。
+function commit(event: unknown) {
+  const value = (event as { detail?: { value?: string } }).detail?.value
+  if (value != null) emit('update:modelValue', String(value))
+}
+function confirm(event: unknown) {
+  commit(event)
+  emit('confirm')
+}
+</script>

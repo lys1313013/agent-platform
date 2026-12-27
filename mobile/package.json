@@ -1,0 +1,35 @@
+{
+  "name": "aio-agent-mobile",
+  "type": "module",
+  "private": true,
+  "version": "1.0.4",
+  "scripts": {
+    "dev": "node scripts/uni.mjs web --dev",
+    "build": "node scripts/uni.mjs web",
+    "build:android": "node scripts/uni.mjs app-android",
+    "build:apk": "pnpm build:android && node scripts/android-apk.mjs",
+    "build:ios": "node scripts/uni.mjs app-ios",
+    "test": "node --test tests/*.test.mjs",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.check.json",
+    "lint": "oxlint common domain services stores scripts tests e2e && pnpm typecheck",
+    "test:vapor": "node tests/vapor-render.mjs",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@dcloudio/uni-app": "3.0.0-alpha-5040120261223001",
+    "@dcloudio/uni-h5": "3.0.0-alpha-5040120261223001",
+    "marked": "15.0.12",
+    "vue": "3.4.21"
+  },
+  "devDependencies": {
+    "@dcloudio/types": "3.4.31",
+    "@dcloudio/uni-uts-v1": "3.0.0-alpha-5040120261223001",
+    "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5040120261223001",
+    "@playwright/test": "1.62.1",
+    "oxlint": "1.71.0",
+    "typescript": "5.9.3",
+    "vite": "5.2.8",
+    "vue-tsc": "3.1.5"
+  },
+  "packageManager": "pnpm@10.20.0"
+}

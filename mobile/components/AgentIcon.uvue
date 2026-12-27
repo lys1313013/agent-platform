@@ -1,0 +1,25 @@
+<template>
+  <view class="avatar">
+    <Icon :name="shape" :size="26" inverse />
+  </view>
+</template>
+<script setup lang="ts">
+import { computed } from 'vue'
+import Icon from './Icon.uvue'
+defineOptions({ styleIsolation: 'app-and-page' })
+const props = defineProps<{ icon?: string | null }>()
+// 用线条图标代替系统彩色 emoji，和 Web 端共用智能体图标名称。
+const symbols: Record<string, string> = {
+  '🤖': 'bot', '💻': 'code', '📚': 'book', '📖': 'book', '🔎': 'search', '🔍': 'search',
+  '🧠': 'brain', '🚀': 'rocket', '⭐': 'star', '✍': 'pen', '📝': 'pen', '🌐': 'globe',
+  '🛡': 'shield', '⚡': 'lightning', '💬': 'chat', '👥': 'team', '✨': 'skill', '🎨': 'image',
+}
+const shape = computed(() => {
+  const key = (props.icon || '').replace(/\ufe0f/g, '')
+  if (/code|dev|terminal/.test(key)) return 'code'
+  if (/book|read|file/.test(key)) return 'book'
+  if (/search/.test(key)) return 'search'
+  if (/^(team|chat|image|skill|brain|rocket|star|pen|globe|shield|lightning)$/.test(key)) return key
+  return symbols[key] || 'bot'
+})
+</script>

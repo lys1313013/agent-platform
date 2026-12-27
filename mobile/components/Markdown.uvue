@@ -1,0 +1,50 @@
+<template>
+  <view>
+    <view v-for="(block, index) in rendered" :key="index" :class="{ mt8: index > 0 }">
+      <view v-if="block.kind === 'code'" class="code">
+        <view class="split mb8">
+          <text class="small">{{ block.lang }}</text>
+          <text class="hint brand tap" @click="copy(block.code || '')">复制代码</text>
+        </view>
+        <text class="source" :selectable="true">{{ block.code }}</text>
+      </view>
+      <scroll-view v-else-if="block.rows" direction="horizontal" class="grid">
+        <view v-for="(row, ri) in block.rows" :key="ri" class="row">
+          <text v-for="(cell, ci) in row" :key="ci" class="cell body" :class="{ selected: ri === 0 }">{{ cell }}</text>
+        </view>
+      </scroll-view>
+      <view v-else-if="block.kind === 'rule'" class="rule"></view>
+      <text v-else class="paragraph" :class="{ headline: block.kind === 'head', quote: block.kind === 'quote' }" :selectable="true"><text
+        v-for="(span, i) in block.spans ?? []" :key="i" :class="span.style" @click="link(span.link)">{{ span.text }}</text></text>
+    </view>
+  </view>
+</template>
+<script setup lang="ts">
+import { computed } from 'vue'
+import { blocks } from '../domain/markdown.ts'
+import { copy } from '../common/ui.ts'
+defineOptions({ styleIsolation: 'app' })
+const props = defineProps<{ content: string }>()
+const rendered = computed(() => blocks(props.content))
+function link(url?: string) {
+  if (url) uni.showActionSheet({ itemList: ['复制链接'], success: () => copy(url) })
+}
+</script>
+<style>
+.paragraph { font-size: 16px; line-height: 26px; color: var(--ink); }
+.headline { font-size: 18px; line-height: 28px; font-weight: 700; }
+.quote { border-left: 3px solid var(--brand); padding-left: 12px; color: var(--muted); }
+.strong { font-weight: 700; }
+.em { font-style: italic; }
+.del { text-decoration-line: line-through; }
+.url { color: var(--brand); text-decoration-line: underline; }
+.mono { color: var(--brand); font-family: monospace; }
+.code { background-color: var(--soft); padding: 12px; border-radius: 12px; }
+.source { color: var(--ink); font-size: 14px; line-height: 21px; font-family: monospace; }
+.grid { width: 100%; }
+.cell { width: 146px; padding: 8px; border: 1px solid var(--line); flex-shrink: 0; }
+/* #ifdef WEB */
+.source, .paragraph { white-space: pre-wrap; overflow-wrap: anywhere; }
+.url { cursor: pointer; }
+/* #endif */
+</style>

@@ -1,0 +1,126 @@
+<template>
+  <view class="wrap">
+    <view class="row mb16">
+      <text class="pill tap" :class="{ selected: !rooms }" @click="rooms = false">单聊</text>
+      <text class="pill tap ml6" :class="{ selected: rooms }" @click="rooms = true">聊天室</text>
+      <view class="grow"></view>
+      <text v-if="rooms" class="link" @click="creating = true">新建聊天室</text>
+      <text v-else class="link" @click="archived = !archived">{{ archived ? '返回最近' : '已归档' }}</text>
+    </view>
+    <view v-if="!rooms" class="row field mb16 paper">
+      <Icon name="search" :size="19" />
+      <Field v-model="keyword" class="grow gap query" confirm-type="search" placeholder="搜索对话" @confirm="search" />
+      <view v-if="keyword" class="icon-btn" @click="keyword = ''"><Icon name="close" :size="18" /></view>
+    </view>
+    <State :loading="pending" :error="error" :empty="visible.length || more ? '' : rooms ? '还没有聊天室' : archived ? '暂无归档对话' : '暂无对话'" @retry="load()" />
+    <view v-if="!pending">
+      <view v-for="row in visible" :key="row.id" class="card row tap" hover-class="pressed" :hover-start-time="0" @click="open(row)">
+        <AgentIcon :icon="'goal' in row ? 'team' : agentOf(row)?.icon" />
+        <view class="grow gap">
+          <text class="body strong single">{{ row.title || '新对话' }}</text>
+          <text class="small mt4 single">{{ row.is_pinned ? '置顶 · ' : '' }}{{ nameOf(row) }} · {{ dateText(row.updated_at) }}</text>
+        </view>
+        <view v-if="'agent_id' in row" class="icon-btn" v-bind="attrs('对话操作')" @click.stop="select(row)"><Icon name="more" /></view>
+        <Icon v-else name="right" :size="18" />
+      </view>
+      <text v-if="more && !error" class="link align" @click="load(true)">{{ paging ? '正在加载…' : '加载更多' }}</text>
+    </view>
+    <Sheet v-if="selected" title="对话操作" :busy="busy" @close="selected = null">
+      <Field v-model="title" class="field mb8" placeholder="对话名称" :maxlength="512" />
+      <button class="btn compact primary" :disabled="busy || !title.trim()" :loading="busy" @click="change({ title: title.trim() })">保存名称</button>
+      <text class="body space tap" @click="change({ is_pinned: !selected.is_pinned })">{{ selected.is_pinned ? '取消置顶' : '置顶对话' }}</text>
+      <text class="body space tap rule" @click="change({ is_archived: !selected.is_archived })">{{ selected.is_archived ? '移出归档' : '归档对话' }}</text>
+      <text class="body space tap rule bad" @click="remove">{{ busy ? '处理中…' : '删除对话' }}</text>
+    </Sheet>
+    <Sheet v-if="creating" title="新建聊天室" :busy="busy" @close="creating = false">
+      <Field v-model="roomTitle" class="field mb8" placeholder="聊天室名称" :maxlength="512" />
+      <Field v-model="goal" class="field" placeholder="希望大家一起完成什么？" :maxlength="10000" />
+      <text class="hint mt16">邀请 1 至 5 个智能体，首选成员默认回答</text>
+      <State :loading="loading" :error="agentError" :empty="agents.length ? '' : '暂无可用智能体'" @retry="emit('retry')" />
+      <view v-for="a in agents" :key="a.id" class="split space tap" @click="toggle(a.id)">
+        <text class="body">{{ a.name }}</text>
+        <text class="hint brand">{{ chosen.includes(a.id) ? (chosen[0] === a.id ? '默认回答' : '已选择') : '添加' }}</text>
+      </view>
+      <button class="btn primary mt12" :loading="busy" :disabled="busy || !chosen.length || !goal.trim()" @click="createRoom">创建并进入</button>
+    </Sheet>
+  </view>
+</template>
+<script setup lang="ts">
+import { computed, ref, watch, onUnmounted } from 'vue'
+import type { Agent, Session, Room } from '../types/api.ts'
+import { api } from '../services/http.ts'
+import { attrs, chat, confirm, dateText, notice } from '../common/ui.ts'
+import { useTabList } from '../stores/list.ts'
+import { conversationRevision } from '../stores/portal.ts'
+import State from './State.uvue'
+import Field from './Field.uvue'
+import AgentIcon from './AgentIcon.uvue'
+import Icon from './Icon.uvue'
+import Sheet from './Sheet.uvue'
+defineOptions({ styleIsolation: 'app' })
+const props = defineProps<{ agents: Agent[]; loading: boolean; agentError: string; active: boolean; revision: number }>()
+const emit = defineEmits<{ retry: []; refreshing: [value: boolean] }>()
+const rooms = ref(false), archived = ref(false), busy = ref(false), creating = ref(false)
+const keyword = ref(''), title = ref(''), roomTitle = ref(''), goal = ref('')
+const selected = ref<Session | null>(null), chosen = ref<string[]>([])
+const { items, loading: pending, refreshing, paging, more, error, load } = useTabList<Session | Room>(props, async offset => {
+  const path = rooms.value ? '/rooms?' : '/sessions?source=chat&pinned_first=true&search=' + encodeURIComponent(keyword.value.trim()) + '&'
+  return { items: await api<(Session | Room)[]>(path + 'limit=30&offset=' + offset) }
+}, () => rooms.value ? 'rooms' : 'sessions:' + keyword.value.trim())
+watch(refreshing, value => emit('refreshing', value))
+const visible = computed(() => items.value.filter(row => 'goal' in row
+  ? rooms.value && !row.is_archived
+  : !rooms.value && row.agent_id && !row.browser_private && row.source === 'chat' && row.is_archived === archived.value))
+const agentOf = (row: Session) => props.agents.find(a => a.id === row.agent_id)
+const nameOf = (row: Session | Room) => 'goal' in row ? '聊天室' : (agentOf(row)?.name || '智能体')
+function open(row: Session | Room) {
+  if ('goal' in row) chat('', '', row.id)
+  else if (row.agent_id) chat(row.agent_id, row.id)
+}
+let timer: ReturnType<typeof setTimeout> | undefined
+function search() { clearTimeout(timer); if (props.active) void load() }
+watch(keyword, () => { clearTimeout(timer); timer = setTimeout(search, 320) })
+watch(rooms, search)
+onUnmounted(() => clearTimeout(timer))
+function select(row: Session) { selected.value = row; title.value = row.title || '' }
+async function change(body?: object) {
+  if (busy.value || !selected.value) return
+  busy.value = true
+  try {
+    await api('/sessions/' + selected.value.id, body ? 'PATCH' : 'DELETE', body)
+    selected.value = null
+    conversationRevision.value++
+  } catch (err) { notice(err) }
+  finally { busy.value = false }
+}
+async function remove() {
+  if (busy.value || !selected.value) return
+  const id = selected.value.id
+  if (await confirm('删除对话', '对话和消息将永久删除，确定继续吗？', '删除') && selected.value?.id === id) await change()
+}
+function toggle(id: string) {
+  if (busy.value) return
+  if (chosen.value.includes(id)) chosen.value = chosen.value.filter(item => item !== id)
+  else if (chosen.value.length < 5) chosen.value.push(id)
+  else notice('最多添加 5 个智能体')
+}
+async function createRoom() {
+  if (busy.value || !chosen.value.length || !goal.value.trim()) return
+  busy.value = true
+  try {
+    const room = await api<Room>('/rooms', 'POST', {
+      title: roomTitle.value.trim() || goal.value.trim().slice(0, 50), goal: goal.value.trim(),
+      agent_ids: chosen.value, default_agent_id: chosen.value[0],
+    })
+    chosen.value = []
+    roomTitle.value = goal.value = ''
+    creating.value = false
+    conversationRevision.value++
+    open(room)
+  } catch (err) { notice(err) }
+  finally { busy.value = false }
+}
+</script>
+<style>
+.query { color: var(--ink); font-size: 15px; height: 44px; }
+</style>

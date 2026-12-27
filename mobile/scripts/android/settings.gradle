@@ -1,0 +1,18 @@
+pluginManagement {
+    repositories {
+        google { content { includeGroupByRegex('com\\.android.*'); includeGroupByRegex('com\\.google.*'); includeGroupByRegex('androidx.*') } }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        flatDir { dirs(new File(System.getenv('UNI_VAPOR_SDK'), 'plugins')) }
+        google()
+        mavenCentral()
+        maven { url = uri('https://jitpack.io') }
+    }
+}
+rootProject.name = 'aio-agent-mobile'
+include ':app'

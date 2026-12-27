@@ -1,0 +1,21 @@
+{
+  "name": "AIO 智能体",
+  "appid": "",
+  "description": "AIO 智能体移动端",
+  "versionName": "1.0.4",
+  "versionCode": 104,
+  "vueVersion": "3",
+  "uni-app-x": { "vapor": true, "styleIsolationVersion": "2" },
+  "uniStatistics": { "enable": false },
+  "app": { "defaultAppTheme": "auto" },
+  "app-android": {},
+  "app-ios": {},
+  "web": {
+    "title": "AIO 智能体",
+    "router": { "mode": "hash" },
+    "devServer": {
+      "port": 1718,
+      "proxy": { "/api": { "target": "http://127.0.0.1:8100", "changeOrigin": true } }
+    }
+  }
+}

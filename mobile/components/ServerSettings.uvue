@@ -1,0 +1,47 @@
+<template>
+  <Sheet title="设置" :busy="saving" @close="emit('close')">
+    <view class="split mb8">
+      <text class="body strong">服务地址</text>
+      <text class="link" @click="reset">恢复默认</text>
+    </view>
+    <Field v-model="draft" class="field" :disabled="saving" :placeholder="defaultServer" @confirm="save" />
+    <text v-if="error" class="hint bad mt8">{{ error }}</text>
+    <text v-else class="hint mt8">仅连接你信任的服务。省略 /api 时会自动补齐。</text>
+    <view class="row mt24">
+      <button class="btn grow" :disabled="saving" @click="emit('close')">取消</button>
+      <button class="btn primary grow gap" :loading="saving" :disabled="saving" @click="save">保存</button>
+    </view>
+  </Sheet>
+</template>
+<script setup lang="ts">
+import { ref } from 'vue'
+import { confirm } from '../common/ui.ts'
+import { changeServer, defaultServer, message, normalizeServer, server, signedIn } from '../services/http.ts'
+import Field from './Field.uvue'
+import Sheet from './Sheet.uvue'
+
+defineOptions({ styleIsolation: 'app' })
+const emit = defineEmits<{ close: [] }>()
+const draft = ref(server()), error = ref(''), saving = ref(false)
+
+function reset() {
+  if (saving.value) return
+  draft.value = defaultServer
+  error.value = ''
+}
+
+async function save() {
+  if (saving.value) return
+  saving.value = true
+  error.value = ''
+  try {
+    const next = normalizeServer(draft.value)
+    if (next !== server() && signedIn.value) {
+      if (!await confirm('切换服务', '更改服务地址后将退出当前账号，需要重新登录。', '切换并退出')) return
+    }
+    changeServer(next)
+    emit('close')
+  } catch (err) { error.value = message(err) }
+  finally { saving.value = false }
+}
+</script>

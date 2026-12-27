@@ -1,0 +1,13 @@
+<template>
+  <view v-if="loading || error || empty" class="empty">
+    <Icon :name="loading || error ? 'refresh' : 'chat'" :size="28" />
+    <text class="hint mt12 align" :class="{ bad: !!error }">{{ loading ? '正在加载…' : error || empty }}</text>
+    <text v-if="error && !loading" class="link" @click="emit('retry')">重新加载</text>
+  </view>
+</template>
+<script setup lang="ts">
+import Icon from './Icon.uvue'
+defineOptions({ styleIsolation: 'app-and-page' })
+defineProps<{ loading: boolean; error?: string; empty?: string }>()
+const emit = defineEmits<{ retry: [] }>()
+</script>

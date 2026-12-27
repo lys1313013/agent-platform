@@ -1,0 +1,15 @@
+<script setup lang="ts">
+import { onLaunch, onAppHide, onAppShow } from '@dcloudio/uni-app'
+import { restore } from './services/http.ts'
+import { initTheme, foreground } from './common/ui.ts'
+
+onLaunch(() => {
+  initTheme()
+  restore()
+})
+onAppHide(() => { foreground.value = false })
+onAppShow(() => { foreground.value = true })
+</script>
+<style>
+@import './styles/base.css';
+</style>

@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": [
+      "@dcloudio/types"
+    ],
+    "strict": true,
+    "skipLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    }
+  },
+  "include": [
+    "App.uvue",
+    "main.ts",
+    "services",
+    "common",
+    "domain",
+    "stores",
+    "types",
+    "pages",
+    "components"
+  ],
+  "vueCompilerOptions": {
+    "extensions": [
+      ".uvue",
+      ".vue"
+    ]
+  }
+}

@@ -1,0 +1,31 @@
+<template>
+  <view class="overlay">
+    <view class="mask" @click="close"></view>
+    <view class="panel">
+      <view class="split mb8">
+        <text class="heading single grow">{{ title }}</text>
+        <view class="icon-btn" v-bind="attrs('关闭')" @click="close"><Icon name="close" /></view>
+      </view>
+      <scroll-view direction="vertical" :style="{ maxHeight: height + 'px' }"><slot /></scroll-view>
+      <view class="safe"></view>
+    </view>
+  </view>
+</template>
+<script setup lang="ts">
+import { ref } from 'vue'
+import { onResize } from '@dcloudio/uni-app'
+import { attrs } from '../common/ui.ts'
+import Icon from './Icon.uvue'
+defineOptions({ styleIsolation: 'app' })
+const props = defineProps<{ title: string; busy?: boolean }>()
+const emit = defineEmits<{ close: [] }>()
+function measure() { return Math.max(150, uni.getWindowInfo().windowHeight * 0.72) }
+const height = ref(measure())
+onResize(() => { height.value = measure() })
+function close() { if (!props.busy) emit('close') }
+</script>
+<style>
+.overlay { position: fixed; top: 0; bottom: 0; left: 0; right: 0; z-index: 70; justify-content: flex-end; align-items: center; }
+.mask { position: absolute; top: 0; bottom: 0; left: 0; right: 0; background-color: rgba(12,17,35,0.36); }
+.panel { width: 100%; max-width: 660px; border-radius: 24px 24px 0 0; padding: 16px 20px 24px; background-color: var(--paper); }
+</style>

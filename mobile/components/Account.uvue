@@ -1,0 +1,63 @@
+<template>
+  <view v-if="profile" class="wrap">
+    <view class="card row">
+      <view class="avatar"><text class="heading avatar-text">{{ name.slice(0, 1).toUpperCase() }}</text></view>
+      <view class="grow gap">
+        <text class="heading single">{{ name }}</text>
+        <text class="hint mt4 single">{{ profile.email }}</text>
+      </view>
+    </view>
+    <view class="card">
+      <view class="row mb8"><Icon name="tenant" /><text class="body strong gap">切换租户</text></view>
+      <State :loading="loading" :error="error" :empty="items.length ? '' : '暂无可用租户'" @retry="load()" />
+      <view v-for="tenant in items" :key="tenant.id" class="split space tap" :class="{ dim: !tenant.is_active }" @click="change(tenant)">
+        <text class="body grow single" :class="{ brand: tenant.is_current }">{{ tenant.name }}</text>
+        <text class="hint">{{ switching === tenant.id ? '切换中…' : !tenant.is_active ? '已停用' : tenant.is_current ? '当前' : '切换' }}</text>
+      </view>
+    </view>
+    <view class="card">
+      <view v-if="profile.tenant_role" class="row space tap" @click="skills">
+        <Icon name="skill" /><text class="body grow gap">我的技能</text><Icon name="right" :size="17" />
+      </view>
+      <view class="row space tap" @click="dark = !dark">
+        <Icon name="moon" /><text class="body grow gap">深色模式</text>
+        <view class="toggle" :class="{ enabled: dark }"><view class="knob"></view></view>
+      </view>
+      <view v-if="!web" class="row space tap" :class="{ dim: !!switching }" @click="!switching && emit('settings')">
+        <Icon name="settings" /><text class="body grow gap">设置</text><Icon name="right" :size="17" />
+      </view>
+    </view>
+    <button class="btn bad mt16" :disabled="!!switching" @click="exit">退出登录</button>
+  </view>
+</template>
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { api, profile, switchTenant, logout, web } from '../services/http.ts'
+import type { Tenant } from '../types/api.ts'
+import { useTabList } from '../stores/list.ts'
+import { confirm, dark, notice } from '../common/ui.ts'
+import Icon from './Icon.uvue'
+import State from './State.uvue'
+defineOptions({ styleIsolation: 'app' })
+const emit = defineEmits<{ settings: [] }>()
+const props = defineProps<{ active: boolean; revision: number }>()
+const name = computed(() => profile.value?.display_name || profile.value?.username || '')
+const switching = ref('')
+const { items, loading, error, load } = useTabList<Tenant>(props, async () => ({ items: await api<Tenant[]>('/settings/tenants') }))
+function skills() { uni.navigateTo({ url: '/pages/library/index' }) }
+async function change(tenant: Tenant) {
+  if (switching.value || !tenant.is_active || tenant.is_current) return
+  switching.value = tenant.id
+  try { await switchTenant(tenant.id) }
+  catch (err) { notice(err) }
+  finally { switching.value = '' }
+}
+async function exit() {
+  if (!switching.value && await confirm('退出登录', '确定退出当前账号吗？', '退出')) logout()
+}
+</script>
+<style>
+.toggle { width: 42px; height: 25px; background-color: var(--line); border-radius: 13px; padding: 3px; }
+.enabled { background-color: var(--action); align-items: flex-end; }
+.knob { background-color: #ffffff; width: 19px; height: 19px; border-radius: 10px; }
+</style>

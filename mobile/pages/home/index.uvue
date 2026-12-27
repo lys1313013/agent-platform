@@ -1,0 +1,135 @@
+<template>
+  <view class="screen" :class="{ night: dark, paper: !signedIn }">
+    <Login v-if="!signedIn" @settings="settingsOpen = true" />
+    <view v-else-if="!profile" class="grow wrap">
+      <text class="title mt24">AIO 智能体</text>
+      <State :loading="checking" :error="failure" @retry="start" />
+      <text v-if="!checking" class="link align" @click="logout">返回登录</text>
+    </view>
+    <view v-else :key="epoch" class="grow">
+      <view class="wrap split head">
+        <view class="grow">
+          <text class="title">{{ tabs[tab].label }}</text>
+          <text class="hint single mt4">{{ profile.tenant_name || '请选择可用租户' }}</text>
+        </view>
+        <view v-if="tab !== 3" class="icon-btn" hover-class="pressed" :hover-start-time="0" v-bind="attrs('刷新')" @click="reload">
+          <text v-if="busy" class="small">刷新中</text>
+          <Icon v-else name="refresh" :size="19" />
+        </view>
+        <view v-if="tab === 1" class="new icon-btn" v-bind="attrs('新建对话')" @click="choose(0)"><Icon name="plus" inverse /></view>
+        <view v-else-if="tab !== 3" class="identity center tap" v-bind="attrs('个人中心')" @click="choose(3)">
+          <text class="heading avatar-text">{{ (profile.display_name || profile.username).slice(0, 1).toUpperCase() }}</text>
+        </view>
+      </view>
+      <view class="grow panes">
+        <scroll-view class="pane" :class="{ hidden: tab !== 0 }" direction="vertical">
+          <Agents :agents="agents" :loading="loading" :error="error" @retry="load()" />
+          <view class="pad-end"></view>
+        </scroll-view>
+        <scroll-view v-if="visited[1]" class="pane" :class="{ hidden: tab !== 1 }" direction="vertical">
+          <Conversations :active="visible && tab === 1" :revision="conversationRevision" :agents="agents"
+            :loading="loading" :agent-error="error" @retry="load()" @refreshing="sessionsRefreshing = $event" />
+          <view class="pad-end"></view>
+        </scroll-view>
+        <scroll-view v-if="visited[2]" class="pane" :class="{ hidden: tab !== 2 }" direction="vertical">
+          <Tasks :active="visible && tab === 2" :revision="taskRevision" @refreshing="tasksRefreshing = $event" />
+          <view class="pad-end"></view>
+        </scroll-view>
+        <scroll-view v-if="visited[3]" class="pane" :class="{ hidden: tab !== 3 }" direction="vertical">
+          <Account :active="visible && tab === 3" :revision="0" @settings="settingsOpen = true" />
+          <view class="pad-end"></view>
+        </scroll-view>
+      </view>
+      <view class="paper rule">
+        <view class="wrap row nav">
+          <view v-for="(item, i) in tabs" :key="item.icon" class="grow center tap nav-item" hover-class="pressed" :hover-start-time="0" @click="choose(i)">
+            <Icon :name="item.icon" :size="23" :muted="tab !== i" />
+            <text class="small mt4" :class="tab === i ? 'nav-active' : 'nav-muted'">{{ item.label }}</text>
+          </view>
+        </view>
+        <view class="safe"></view>
+      </view>
+    </view>
+    <ServerSettings v-if="settingsOpen" @close="settingsOpen = false" />
+  </view>
+</template>
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { onBackPress, onPageHide, onPageShow } from '@dcloudio/uni-app'
+import { api, epoch, loadProfile, logout, signedIn, profile, message } from '../../services/http.ts'
+import { attrs, dark, notice } from '../../common/ui.ts'
+import { useList } from '../../stores/list.ts'
+import { catalogRevision, conversationRevision, rememberAgents } from '../../stores/portal.ts'
+import type { Agent } from '../../types/api.ts'
+import Login from '../../components/Login.uvue'
+import State from '../../components/State.uvue'
+import Agents from '../../components/Agents.uvue'
+import Conversations from '../../components/Conversations.uvue'
+import Tasks from '../../components/Tasks.uvue'
+import Account from '../../components/Account.uvue'
+import ServerSettings from '../../components/ServerSettings.uvue'
+import Icon from '../../components/Icon.uvue'
+
+const tabs = [{ label: '智能体', icon: 'agents' }, { label: '对话', icon: 'chat' }, { label: '任务', icon: 'tasks' }, { label: '我的', icon: 'me' }]
+const tab = ref(0), taskRevision = ref(0), checking = ref(false), failure = ref('')
+const visible = ref(false), visited = ref([true, false, false, false])
+const sessionsRefreshing = ref(false), tasksRefreshing = ref(false)
+const settingsOpen = ref(false)
+onBackPress(() => {
+  if (!settingsOpen.value) return false
+  settingsOpen.value = false
+  return true
+})
+const { items: agents, error, loading, refreshing, load, refreshIfStale } =
+  useList<Agent>(async () => ({ items: await api<Agent[]>('/portal/agents') }))
+watch(agents, rememberAgents, { flush: 'sync' })
+const busy = computed(() => tab.value === 0 ? refreshing.value : tab.value === 1 ? sessionsRefreshing.value : tasksRefreshing.value)
+let seenCatalog = catalogRevision.value
+function syncAgents() {
+  if (tab.value > 1 || !profile.value?.tenant_role) return
+  if (seenCatalog !== catalogRevision.value) {
+    seenCatalog = catalogRevision.value
+    void load(false, true)
+  } else void refreshIfStale()
+}
+function choose(index: number) {
+  if (!profile.value?.tenant_role && index !== 3) return notice('请先切换到可用租户')
+  if (index === tab.value) return
+  visited.value[index] = true
+  tab.value = index
+  syncAgents()
+}
+function reload() {
+  if (busy.value) return
+  if (tab.value === 0) void load()
+  else if (tab.value === 1) conversationRevision.value++
+  else if (tab.value === 2) taskRevision.value++
+}
+async function start() {
+  if (!signedIn.value || checking.value) return
+  checking.value = true
+  failure.value = ''
+  try {
+    if (!profile.value) await loadProfile()
+    if (!profile.value?.tenant_role) choose(3)
+    else syncAgents()
+  } catch (err) { failure.value = message(err) }
+  finally { checking.value = false }
+}
+watch(signedIn, active => { if (active) void start() })
+onPageShow(() => { visible.value = true; void start() })
+onPageHide(() => { visible.value = false })
+</script>
+<style>
+.head { padding-top: 22px; padding-bottom: 22px; }
+.nav { height: 68px; }
+.nav-item { height: 100%; }
+/* Keep each native scroll viewport measured when switching tabs. */
+.panes { position: relative; overflow: hidden; }
+.pane { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+.hidden { visibility: hidden; pointer-events: none; }
+.nav-active { color: var(--icon); font-weight: 600; }
+.nav-muted { color: var(--icon-muted); }
+.identity { height: 38px; width: 38px; margin-left: 8px; border-radius: 14px; background-color: var(--icon); }
+.new { background-color: var(--icon); margin-left: 8px; }
+</style>

@@ -1,0 +1,12 @@
+{
+  "pages": [
+    { "path": "pages/home/index", "style": { "navigationBarTitleText": "AIO 智能体" } },
+    { "path": "pages/chat/index", "style": { "navigationBarTitleText": "对话", "app": { "softinputMode": "adjustResize" } } },
+    { "path": "pages/library/index", "style": { "navigationBarTitleText": "我的技能" } }
+  ],
+  "globalStyle": {
+    "navigationStyle": "custom",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f6f7fb"
+  }
+}

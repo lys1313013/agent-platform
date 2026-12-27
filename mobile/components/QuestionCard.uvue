@@ -1,0 +1,70 @@
+<template>
+  <view class="card mt12">
+    <text class="small brand">{{ q.context?.agent_name || '智能体' }} · 等待确认</text>
+    <text class="body strong mt8">{{ q.question }}</text>
+    <text v-if="q.context?.risk_level" class="hint bad mt8">风险等级 {{ q.context.risk_level }}</text>
+    <text v-if="q.context?.tool_name" class="hint mt8">{{ q.context.tool_name }}</text>
+    <text v-if="q.context?.tool_arguments" class="hint mt4">{{ JSON.stringify(q.context.tool_arguments) }}</text>
+    <view v-if="q.mode === 'single_select' || q.mode === 'multi_select' || q.mode === 'approve'">
+      <view v-for="option in q.options ?? []" :key="option.id" class="choice tap mt8" :class="{ selected: choices.includes(option.id) }" @click="select(option.id)">
+        <text class="body" :class="{ brand: choices.includes(option.id) }">{{ choices.includes(option.id) ? '✓  ' : '' }}{{ option.label }}</text>
+        <text v-if="option.description" class="hint mt4">{{ option.description }}</text>
+        <text v-if="option.preview" class="hint mt4">{{ option.preview }}</text>
+      </view>
+    </view>
+    <textarea v-if="q.mode !== 'table_input'" v-model="input" class="field reply mt12" :placeholder="q.mode === 'free_input' ? '输入回复' : '补充说明（可选）'" :maxlength="50000" />
+    <view v-else-if="q.mode === 'table_input' && schema">
+      <view v-for="(row, i) in rows" :key="i" class="mt12 rule">
+        <view v-for="col in schema.columns" :key="col.key" class="mt8">
+          <text class="hint mb8">{{ col.title }}{{ col.required ? ' *' : '' }}</text>
+          <view v-if="col.type === 'boolean' || col.type === 'select'" class="flow">
+            <text v-for="value in options(col)" :key="String(value)" class="pill mr8 mb8 tap" :class="{ selected: row[col.key] === value }" @click="row[col.key] = value">{{ value === true ? '是' : value === false ? '否' : value }}</text>
+          </view>
+          <Field v-else :model-value="String(row[col.key] ?? '')" class="field" :placeholder="col.placeholder || (col.type === 'date' ? 'YYYY-MM-DD' : col.title)" @update:model-value="row[col.key] = $event" />
+        </view>
+        <text v-if="schema.allow_delete_row !== false && rows.length > (schema.min_rows ?? 1)" class="link bad" @click="rows.splice(i, 1)">删除此行</text>
+      </view>
+      <text v-if="schema.allow_add_row !== false && rows.length < (schema.max_rows ?? 1000)" class="link" @click="add">添加一行</text>
+    </view>
+    <text v-if="q.mode === 'approve'" class="link" @click="submit(false, true)">提出修改</text>
+    <view class="row mt16">
+      <button class="btn compact" :disabled="busy" @click="submit(false)">拒绝</button>
+      <button class="btn compact primary gap grow" :disabled="busy" :loading="busy" @click="submit(true)">{{ q.mode === 'approve' ? '同意' : '提交回复' }}</button>
+    </view>
+  </view>
+</template>
+<script setup lang="ts">
+import { ref } from 'vue'
+import type { Question, Answer, Column } from '../types/api.ts'
+import { answerFor, emptyRow, initialRows } from '../domain/questions.ts'
+import { notice } from '../common/ui.ts'
+import Field from './Field.uvue'
+defineOptions({ styleIsolation: 'app' })
+const props = defineProps<{ q: Question; respond: (q: Question, value: Answer) => Promise<void> }>()
+const schema = props.q.table_schema
+const input = ref(''), busy = ref(false), choices = ref<string[]>([])
+const rows = ref(initialRows(props.q))
+function options(col: Column) { return col.type === 'boolean' ? [true, false] : col.options || [] }
+function add() { if (schema) rows.value.push(emptyRow(schema.columns)) }
+function select(id: string) {
+  if (props.q.mode !== 'multi_select') choices.value = choices.value.includes(id) ? [] : [id]
+  else choices.value = choices.value.includes(id) ? choices.value.filter(item => item !== id) : [...choices.value, id]
+}
+async function submit(yes: boolean, modify = false) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const value: Answer = yes ? answerFor(props.q, input.value, choices.value, rows.value) : { status: 'rejected' }
+    if (modify && !input.value.trim()) throw new Error('请填写修改意见')
+    if (modify) value.status = 'modified'
+    if (input.value.trim()) value.user_input = input.value.trim()
+    await props.respond(props.q, value)
+  } catch (err) { notice(err) }
+  finally { busy.value = false }
+}
+</script>
+<style>
+.choice { background-color: var(--soft); border-radius: 12px; padding: 12px; }
+.selected { background-color: var(--tint); }
+.reply { padding: 12px; height: 86px; width: 100%; }
+</style>

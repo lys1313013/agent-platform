@@ -1,0 +1,103 @@
+.screen {
+  --bg: #f6f7fb;
+  --paper: #ffffff;
+  --ink: #171c31;
+  --muted: #71798e;
+  --line: #e5e8f0;
+  --soft: #f0f2f8;
+  --brand: #4559df;
+  --tint: #edf0ff;
+  --red: #c03c50;
+  --green: #168268;
+  --action: #4659df;
+  --icon: #000000;
+  --on-icon: #ffffff;
+  --icon-muted: #737373;
+  width: 100%; height: 100%; flex: 1; background-color: var(--bg);
+  padding-top: var(--uni-safe-area-inset-top);
+}
+.night {
+  --bg: #12141b;
+  --paper: #1d202b;
+  --ink: #f3f5ff;
+  --muted: #a0a9c0;
+  --line: #303443;
+  --soft: #282c3a;
+  --brand: #a2aeff;
+  --tint: #2a3054;
+  --red: #ff899a;
+  --green: #57d9b0;
+  --action: #5869e6;
+  --icon: #ffffff;
+  --on-icon: #000000;
+  --icon-muted: #a3a3a3;
+}
+.safe { height: var(--uni-safe-area-inset-bottom); }
+.scroll { flex: 1; width: 100%; }
+.wrap { width: 100%; max-width: 720px; align-self: center; padding: 0 20px; }
+.row { flex-direction: row; align-items: center; }
+.split { flex-direction: row; align-items: center; justify-content: space-between; }
+.flow { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.center { align-items: center; justify-content: center; }
+.grow { flex: 1; min-width: 0; }
+.paper { background-color: var(--paper); }
+.title { color: var(--ink); font-size: 26px; line-height: 36px; font-weight: 700; }
+.heading { color: var(--ink); font-size: 17px; line-height: 25px; font-weight: 600; }
+.body { font-size: 15px; line-height: 23px; color: var(--ink); }
+.hint { color: var(--muted); font-size: 13px; line-height: 20px; }
+.small { color: var(--muted); font-size: 12px; line-height: 18px; }
+.strong { font-weight: 600; }
+.brand { color: var(--brand); }
+.ink { color: var(--ink); }
+.bad { color: var(--red); }
+.good { color: var(--green); }
+.single { text-overflow: ellipsis; }
+.card { background-color: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 16px; margin-bottom: 12px; }
+.rule { border-top: 1px solid var(--line); }
+.btn {
+  min-height: 46px; line-height: 46px; padding: 0 18px; border-width: 0; border-radius: 14px;
+  background-color: var(--soft); color: var(--ink); font-size: 15px; font-weight: 600; margin: 0;
+  align-items: center; justify-content: center; text-align: center;
+}
+.primary { background-color: var(--action); color: #ffffff; }
+.compact { min-height: 36px; line-height: 36px; font-size: 14px; padding: 0 14px; border-radius: 12px; }
+.dim { opacity: 0.48; }
+.pressed { opacity: 0.68; }
+.link { color: var(--brand); padding: 10px 0; font-size: 14px; line-height: 22px; font-weight: 500; }
+.field {
+  height: 48px; padding: 0 14px; background-color: var(--soft); border-radius: 14px;
+  font-size: 16px; color: var(--ink);
+}
+.pill { color: var(--muted); font-size: 13px; line-height: 20px; padding: 7px 13px; background-color: var(--soft); border-radius: 16px; }
+.selected { background-color: var(--tint); color: var(--brand); font-weight: 600; }
+.icon-btn { width: 40px; height: 40px; align-items: center; justify-content: center; border-radius: 20px; }
+.gap { margin-left: 12px; }
+.ml6 { margin-left: 6px; }
+.mr8 { margin-right: 8px; }
+.mt4 { margin-top: 4px; }
+.mt8 { margin-top: 8px; }
+.mt12 { margin-top: 12px; }
+.mt16 { margin-top: 16px; }
+.mt24 { margin-top: 24px; }
+.mb8 { margin-bottom: 8px; }
+.mb16 { margin-bottom: 16px; }
+.space { padding: 14px 0; }
+.bar { height: 62px; }
+.pad-end { height: 26px; }
+.empty { align-items: center; padding: 64px 18px; }
+.align { text-align: center; }
+.avatar { width: 48px; height: 48px; border-radius: 16px; align-items: center; justify-content: center; background-color: var(--icon); }
+.avatar-text { color: var(--on-icon); }
+.dot { width: 7px; height: 7px; border-radius: 4px; background-color: var(--green); margin-right: 6px; }
+/* #ifdef WEB */
+.tap, .btn, .link, .icon-btn { cursor: pointer; }
+.tap:active, .btn:active, .link:active, .icon-btn:active { opacity: 0.68; }
+.btn::after { border: none; }
+.screen uni-text { overflow-wrap: anywhere; }
+.single { white-space: nowrap; overflow: hidden; }
+.field:focus-within { box-shadow: 0 0 0 2px var(--brand); }
+@media (min-width: 760px) {
+  .tap:hover { opacity: .82; }
+  .wrap { padding-left: 28px; padding-right: 28px; }
+}
+/* #endif */
